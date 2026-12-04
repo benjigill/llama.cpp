@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# A/B benchmark for the Qwen3.8-27B fork. Stdlib only.
+# A/B benchmark for the Qwen4-35B-A3B fork. Stdlib only.
 #
-#   run:     bench_qwen38.py run --bin <build/bin> --label <name> --model <gguf> [--mmproj <gguf>] [--production --ngram-table <table.bin>] [--suite ...]
-#   compare: bench_qwen38.py compare <results/a> <results/b>
+#   run:     bench_qwen4.py run --bin <build/bin> --label <name> --model <gguf> [--mmproj <gguf>] [--production --ngram-table <table.bin>] [--suite ...]
+#   compare: bench_qwen4.py compare <results/a> <results/b>
 #
 # Stop any other llama-server using the GPUs first, or the numbers are meaningless.
 
@@ -26,18 +26,19 @@ REPO = Path(__file__).resolve().parents[2]
 
 # mirrors the production launch; model/mmproj/port/np/spec flags are added per test
 SERVER_ARGS = [
-    "--cache-type-k", "q8_0", "--cache-type-v", "q4_0",
-    "-c", "180000", "--split-mode", "tensor", "--tensor-split", "15,13", "--main-gpu", "1",
+    "--cache-type-k", "q5_1", "--cache-type-v", "q4_0",
+    "-c", "65536", "--split-mode", "layer", "--main-gpu", "0",
     "-b", "2048", "-ub", "512",
     "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "3",
     "--spec-ngram-mod-n-max", "64", "--spec-ngram-mod-n-min", "8", "--spec-ngram-mod-n-match", "24",
-    "-t", "8", "--threads-batch", "12", "--flash-attn", "on", "--jinja", "--no-slots",
-    "--n-gpu-layers", "999", "--cache-ram", "80000",
+    "--flash-attn", "on", "--jinja", "--no-slots", "--cache-ram", "80000",
 ]
 
+# no -ngl, --tensor-split or --n-cpu-moe anywhere: --fit places the layers and gives up if one is set
 PRODUCTION_ARGS = [
-    "-c", "262144", "-np", "2", "--kv-unified", "--kv-unified-per-slot", "160000",
-    "-ctkd", "q8_0", "-ctvd", "q4_0", "--spec-draft-sampling", "probabilistic",
+    "-c", "150000", "-np", "1", "--kv-unified",
+    "-ctkd", "q5_1", "-ctvd", "q4_0", "--spec-draft-sampling", "probabilistic",
+    "--spec-draft-n-ubatch", "64", "--spec-ngram-mod-size", "4096",
     "--reasoning-budget", "16384", "--reasoning-budget-message", "Thinking budget exceeded. Proceed to final answer.",
     "--metrics",
 ]
@@ -50,19 +51,17 @@ ENV_DEFAULTS = {
     "CUDA_SCALE_LAUNCH_QUEUES": "4x",
     "GGML_CUDA_P2P": "1",
     "CUDA_VISIBLE_DEVICES": "0,1",
+    "LLAMA_MTP_GPU_SAMPLING": "1",
 }
 
 PORT = 11555
-LONG_DEPTHS = [8192, 32768, 128000, 155000]
+LONG_DEPTHS = [8192, 32768, 100000, 140000]
 
 
-def env(production=False):
+def env():
     e = dict(os.environ)
     for k, v in ENV_DEFAULTS.items():
         e.setdefault(k, v)
-    if production:
-        e.setdefault("LLAMA_SPEC_CKPT_ON_DEVICE", "1")
-        e.setdefault("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
     return e
 
 
@@ -76,8 +75,8 @@ def log(msg):
 
 def run_micro(a, out):
     cmd = [str(Path(a.bin) / "llama-bench"), "-m", a.model,
-           "-sm", "tensor", "-ts", "15/13", "-mg", "1", "-ngl", "999", "-fa", "1",
-           "-ctk", "q8_0", "-ctv", "q4_0", "-b", "2048", "-ub", "512,1024,2048",
+           "-sm", "layer", "-mg", "0", "-fa", "1", "-fitt", "1024",
+           "-ctk", "q5_1", "-ctv", "q4_0", "-b", "2048", "-ub", "512,1024,2048",
            "-p", "4096", "-n", "128", "-d", "0,32768", "-r", str(a.reps), "-o", "json"]
     log(" ".join(cmd))
     res = subprocess.run(cmd, env=env(), capture_output=True, text=True)
@@ -95,8 +94,8 @@ def run_micro(a, out):
 
 def run_batched(a, out):
     cmd = [str(Path(a.bin) / "llama-batched-bench"), "-m", a.model,
-           "-sm", "tensor", "-ts", "15,13", "-mg", "1", "-ngl", "999", "-fa", "on",
-           "-ctk", "q8_0", "-ctv", "q4_0", "-c", "32768", "-b", "2048", "-ub", "512", "--kv-unified",
+           "-sm", "layer", "-mg", "0", "-fa", "on",
+           "-ctk", "q5_1", "-ctv", "q4_0", "-c", "32768", "-b", "2048", "-ub", "512", "--kv-unified",
            "-npp", "2048", "-ntg", "256", "-npl", "1,2,4", "--output-format", "jsonl"]
     log(" ".join(cmd))
     res = subprocess.run(cmd, env=env(), capture_output=True, text=True)
@@ -155,7 +154,7 @@ class Server:
                 shutil.copyfile(self.ngram_table, table_copy)
                 self.cmd += ["--spec-ngram-mod-file", str(table_copy)]
             log(" ".join(self.cmd))
-            self.p = subprocess.Popen(self.cmd, env=env(self.production), stdout=self.logf, stderr=subprocess.STDOUT, start_new_session=True)
+            self.p = subprocess.Popen(self.cmd, env=env(), stdout=self.logf, stderr=subprocess.STDOUT, start_new_session=True)
             t0 = time.time()
             while time.time() - t0 < 900:
                 if self.p.poll() is not None:
@@ -391,6 +390,8 @@ def context_messages(depth, sequence):
 
 def test_long_context(a, out, extra):
     res = {}
+    # production has one slot, so the old two-slot part is skipped
+    log("  two-slot long-context part skipped (production uses one slot)")
     with Server(a, out, "long-context", extra):
         chat([{"role": "user", "content": "hi"}], 16, 1)
         for depth in LONG_DEPTHS:
@@ -403,21 +404,6 @@ def test_long_context(a, out, extra):
             res[str(depth)] = {"cold": cold, "warm": warm}
             log(f"  depth {depth:6d}: cold {cold['prompt_n']:6d} processed, {cold['ttft_s']:7.2f}s TTFT, "
                 f"{cold['prompt_tps']:7.1f} pp t/s; warm {warm['cache_n']:6d} cached, {warm['ttft_s']:7.2f}s TTFT")
-
-            if depth <= 128000 and a.production:
-                prompts = [context_messages(depth, f"parallel-{i}") for i in range(2)]
-                t0 = time.perf_counter()
-                with concurrent.futures.ThreadPoolExecutor(2) as ex:
-                    rows = list(ex.map(lambda ip: chat_stream(ip[1], 128, 200 + depth + ip[0]), enumerate(prompts)))
-                wall = time.perf_counter() - t0
-                for sample in rows:
-                    if abs(sample["prompt_n"] + sample["cache_n"] - depth) > max(256, depth // 50):
-                        raise RuntimeError(f"{depth}-token two-slot request used {sample['prompt_n'] + sample['cache_n']} tokens")
-                res[str(depth)]["parallel"] = {
-                    "requests": rows, "end_to_end_tps": sum(r["gen_n"] for r in rows) / wall,
-                }
-                log(f"             two slots: TTFT {rows[0]['ttft_s']:.2f}/{rows[1]['ttft_s']:.2f}s, "
-                    f"end-to-end {res[str(depth)]['parallel']['end_to_end_tps']:.1f} t/s")
     return res
 
 
@@ -475,7 +461,7 @@ def cmd_run(a):
         log("== parallel slots")
         (out / "parallel.json").write_text(json.dumps(test_parallel(a, out, extra), indent=1))
     if "long-context" in suites:
-        log("== long context (streamed TTFT, cold/warm, two slots)")
+        log("== long context (streamed TTFT, cold/warm)")
         (out / "long-context.json").write_text(json.dumps(test_long_context(a, out, extra), indent=1))
     log(f"results in {out}")
 
@@ -598,7 +584,7 @@ def main():
     r.add_argument("--sys-chars", type=int, default=90000, help="size of the shared system prompt (~3.5 chars/token)")
     r.add_argument("--probabilistic", action="store_true", help="also run decode with --spec-draft-sampling probabilistic")
     r.add_argument("--server-extra", default="", help="extra llama-server args, space separated")
-    r.add_argument("--production", action="store_true", help="use startup's context, two-slot, draft, and CUDA settings for server suites")
+    r.add_argument("--production", action="store_true", help="use production context, one-slot, draft, and spec settings for server suites")
     r.add_argument("--ngram-table", help="copy this table for each server start; the original is never modified")
     r.add_argument("--greedy-check", action="store_true", help="with --suite decode, use temp 0 and compare response digests without saving text")
     r.add_argument("--greedy-reasoning-budget", type=int, help="with --greedy-check, limit reasoning per request to reach visible answers")
