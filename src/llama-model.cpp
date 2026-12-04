@@ -2612,7 +2612,7 @@ bool llama_model::supports_backend_sampling(llama_context_type ctx_type) const {
         return true;
     }
     // The Qwen d2t graph scatters a mirrored head onto a mirrored vocabulary tensor.
-    if (ctx_type != LLAMA_CONTEXT_TYPE_MTP || arch != LLM_ARCH_QWEN35 || !d2t || hparams.n_layer_nextn == 0) {
+    if (ctx_type != LLAMA_CONTEXT_TYPE_MTP || (arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN4EXP) || !d2t || hparams.n_layer_nextn == 0) {
         return false;
     }
 
