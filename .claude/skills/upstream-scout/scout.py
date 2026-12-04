@@ -91,8 +91,8 @@ PATH_RULES = [
     (r"^tools/server/(webui|public)/|^tools/ui/", 0, None),
     (r"^ggml/src/ggml-cuda/(mmq|mmvq|mmvf|mmf|fattn|gated_delta_net|chunk_gated_delta_net|ssm-conv|norm|rope|cpy|getrows|softmax|unary|glu|quantize|convert|argsort|top-k|topk|cumsum|ggml-cuda\.cu)", 6, "cuda-hot"),
     (r"^ggml/src/ggml-cuda/", 5, "cuda"),
-    (r"^ggml/src/ggml-backend-meta\.cpp", 6, "meta(-sm tensor)"),
-    (r"^src/models/(qwen35|delta-net-base)", 6, "qwen35/gdn graph"),
+    (r"^ggml/src/ggml-backend-meta\.cpp", 2, "meta(-sm tensor)"),
+    (r"^src/models/(qwen4exp|qwen35|delta-net-base)", 6, "qwen4exp/gdn graph"),
     (r"^common/(speculative|ngram-mod)", 6, "speculative"),
     (r"^src/llama-memory-(recurrent|hybrid)", 5, "recurrent mem"),
     (r"^tools/server/server-(context|task|common)", 4, "server"),
@@ -111,10 +111,11 @@ PATH_RULES = [(re.compile(r), w, lbl) for r, w, lbl in PATH_RULES]
 
 # (pattern, weight, label, counts in body). Bodies mention everything (templates, bench tables), so only the specific terms count there.
 KEYWORDS = [
-    (r"qwen ?3\.?[5-8]\b|qwen35|qwen3[ ._-]?next", 3, "qwen3.x", True),
+    (r"qwen ?3\.?[5-8]\b|qwen ?4\b|qwen35|qwen4exp|qwen3[ ._-]?next", 3, "qwen3.x", True),
+    (r"mul_mat_id|\bmoe\b|mixture of experts|expert offload|n-cpu-moe|\bsparse attention\b|\bindexer\b|hyper-?connection|\bple\b", 3, "moe/qsa", True),
     (r"gated[ _-]?delta|delta[ _-]?net|\bgdn\b", 3, "gdn", True),
     (r"\bmtp\b|nextn|multi[ -]token pred", 3, "mtp", True),
-    (r"split[ -]mode[ =]?tensor|-sm tensor|tensor[ -]parallel|meta backend|all-?reduce|\bnccl\b|\bp2p\b", 3, "tensor-split", True),
+    (r"split[ -]mode[ =]?tensor|-sm tensor|tensor[ -]parallel|meta backend|all-?reduce|\bnccl\b|\bp2p\b", 1, "tensor-split", True),
     (r"blackwell|sm_?120|rtx ?50[6-9]0|\b50[6-9]0 ?ti\b|compute capability 12", 3, "blackwell", True),
     (r"speculative|\bdraft(ing|s)?\b|ngram", 2, "spec", False),
     (r"\bq4_k\b|\bq6_k\b|q4_k_m", 2, "q4_k", False),
@@ -133,7 +134,7 @@ OTHER_BACKEND_TITLE = re.compile(
 AMD = re.compile(r"\b(?:hip|rocm|amd|radeon|rx ?\d{4}|gfx\d+|rdna\d?|cdna\d?|gcn|wave64|mi\d{3}|strix|musa)\b", re.I)
 NVIDIA = re.compile(r"\b(?:cuda|nvidia|blackwell|rtx|geforce|sm_?\d{2,3})\b", re.I)
 OTHER_HW = re.compile(r"\b(?:vulkan|sycl|metal|opencl|intel|arc ?[ab]\d+|apple|m[1-5] (?:max|pro|ultra)|snapdragon|qualcomm|adreno|hexagon|cpu only)\b", re.I)
-OTHER_MODEL_FILE = re.compile(r"^src/models/(?!qwen35|delta-net-base|models\.h)[^/]+\.cpp$")
+OTHER_MODEL_FILE = re.compile(r"^src/models/(?!qwen4exp|qwen35|delta-net-base|models\.h)[^/]+\.cpp$")
 GGML_BACKENDS_FIELD = re.compile(r"###\s*GGML backends\s*\n+\s*(.+)", re.I)
 
 
@@ -637,7 +638,7 @@ def cmd_options(a):
                     if not other_name.match(m.group(1)):
                         found.setdefault((kind, m.group(1)), cur)
     bench = ""
-    for f in ("scripts/fork/bench_qwen38.py", ".claude/skills/upstream-sync/SKILL.md"):
+    for f in ("scripts/fork/bench_qwen4.py", ".claude/skills/upstream-sync/SKILL.md"):
         if (ROOT / f).exists():
             bench += (ROOT / f).read_text()
     in_fork = run(["git", "merge-base", "--is-ancestor", "upstream/master", "master"], check=False).returncode == 0

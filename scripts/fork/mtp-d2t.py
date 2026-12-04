@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Make a copy of a qwen35 GGUF whose MTP draft step uses a trimmed vocabulary (d2t).
+# Make a copy of a qwen35 or qwen4exp GGUF whose MTP draft step uses a trimmed vocabulary (d2t).
 # Background and usage: scripts/fork/README.md
 #
 # The MTP layer has no output projection of its own: every draft token multiplies against the main
@@ -22,6 +22,8 @@
 #   python3 scripts/fork/mtp-d2t.py <model.gguf> <model-d2t.gguf> [--n-draft 49152] [--table <table.bin>]
 #                                   [--corpus <corpus.txt> --server http://127.0.0.1:8080]
 #
+# A split input (<name>-00001-of-0000N.gguf, pass the first shard) is read from all shards; the output is always one merged file.
+#
 # note: with --table/--corpus the output file is derived from your data; keep it out of the repo
 
 import argparse
@@ -38,6 +40,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gguf-py"))
 
 import gguf  # noqa: E402
+
+SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+SPLIT_KEYS = {gguf.Keys.Split.LLM_KV_SPLIT_NO, gguf.Keys.Split.LLM_KV_SPLIT_COUNT, gguf.Keys.Split.LLM_KV_SPLIT_TENSORS_COUNT}
 
 NGRAM_MOD_MAGIC = b"NGRAMMOD"
 NGRAM_MOD_HDR   = struct.Struct("<8sIIIIQQ")  # magic, version, n, n_vocab, cell_size, size, used
@@ -79,7 +84,7 @@ def counts_from_corpus(path: str, server: str) -> Counter:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="add a trimmed MTP draft head (d2t) to a qwen35 GGUF (see the header of this file)")
+    ap = argparse.ArgumentParser(description="add a trimmed MTP draft head (d2t) to a qwen35 or qwen4exp GGUF, split or not (see the header of this file)")
     ap.add_argument("input")
     ap.add_argument("output")
     ap.add_argument("--n-draft", type=int, default=49152, help="draft vocabulary size (default: 49152)")
@@ -91,12 +96,23 @@ def main() -> None:
     if args.corpus and not args.server:
         ap.error("--corpus needs --server")
 
-    reader = gguf.GGUFReader(args.input)
-    arch = reader.fields[gguf.Keys.General.ARCHITECTURE].contents()
-    if arch != "qwen35":
-        sys.exit(f"architecture {arch} is not supported (qwen35 only)")
+    m = SPLIT_RE.search(args.input)
+    if m:
+        if int(m.group(1)) != 1:
+            sys.exit(f"{args.input}: pass the first shard (-00001-of-{m.group(2)}.gguf)")
+        paths = [args.input[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, int(m.group(2)) + 1)]
+        print(f"note: split input, {len(paths)} shards; the output is a single merged file", file=sys.stderr)
+    else:
+        paths = [args.input]
+    readers = [gguf.GGUFReader(p) for p in paths]
+    reader = readers[0]
+    all_tensors = [t for r in readers for t in r.tensors]
 
-    tensors = {t.name: t for t in reader.tensors}
+    arch = reader.fields[gguf.Keys.General.ARCHITECTURE].contents()
+    if arch not in ("qwen35", "qwen4exp"):
+        sys.exit(f"architecture {arch} is not supported (qwen35 and qwen4exp only)")
+
+    tensors = {t.name: t for t in all_tensors}
     if "d2t" in tensors or any(".nextn.shared_head_head." in name for name in tensors):
         sys.exit("the model already has a d2t or nextn.shared_head_head tensor")
 
@@ -147,7 +163,7 @@ def main() -> None:
 
     writer = gguf.GGUFWriter(args.output, arch=arch, endianess=reader.endianess)
     for field in reader.fields.values():
-        if field.name == gguf.Keys.General.ARCHITECTURE or field.name.startswith("GGUF."):
+        if field.name == gguf.Keys.General.ARCHITECTURE or field.name.startswith("GGUF.") or field.name in SPLIT_KEYS:
             continue
         val_type = field.types[0]
         sub_type = field.types[-1] if val_type == gguf.GGUFValueType.ARRAY else None
@@ -160,7 +176,7 @@ def main() -> None:
     # the raw data keeps the exact weights
     head_rows = np.ascontiguousarray(head.data[d2t])
 
-    out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
+    out = [(t.name, t.data, t.tensor_type) for t in all_tensors]
     for il in mtp_layers:
         out.append((f"blk.{il}.nextn.shared_head_head.weight", head_rows, head.tensor_type))
     out.append(("d2t", d2t, gguf.GGMLQuantizationType.I64))

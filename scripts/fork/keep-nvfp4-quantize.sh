@@ -1,3 +1,12 @@
+# Recipe (run the steps by hand): quantize an NVFP4 checkpoint to a hybrid GGUF that keeps every NVFP4 tensor
+# as it is and quantizes the rest (BF16 after conversion) to Q4_K_M. Background: scripts/fork/README.md.
+# Works for qwen4exp (Qwen4) and qwen35 (Qwen3.8) checkpoints. Only for an NVFP4 source: a GGUF that is
+# already quantized (e.g. Unsloth UD-Q4_K_M) has nothing to keep and goes straight to step 4's d2t copy.
+# qwen4exp notes:
+# - the per-layer n-gram table (per_layer_token_embd, ~10.7 GiB in the UD-Q4_K_M) lives in host RAM; its
+#   type sets RAM use and PLE accuracy, not VRAM: check its line in the dry run before the real run
+# - llama-quantize writes one file unless --keep-split; mtp-d2t.py reads split or single files
+
 # 1. convert: NVFP4 groups repacked as-is, everything else BF16 (not --fp8-as-q8, that would requantize later)
 python3 convert_hf_to_gguf.py <checkpoint-dir> --outfile <nvfp4-bf16.gguf> --outtype bf16
 

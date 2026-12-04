@@ -253,7 +253,9 @@ Testing:
 
 ## Fork Policy (benjigill/llama.cpp)
 
-This is a private fork tuned for one workload: **Qwen3.8-27B (arch `qwen35`, 48 GDN + 16 full-attention layers, embedded MTP head), Q4_K_M, on 2x NVIDIA Blackwell (RTX 5070 12GB + RTX 5070 Ti 16GB, sm_120), CUDA 13.x, `--split-mode tensor`, `llama-server` with MTP + ngram-mod speculative decoding and a large RAM prompt cache.**
+This is a private fork tuned for one workload: **Qwen4-35B-A3B (arch `qwen4exp`: 30 GDN + 10 QSA sparse-attention layers, 256 experts top-8, hyper-connections, a per-layer n-gram embedding (PLE) table kept in host RAM, embedded MTP block), Unsloth UD-Q4_K_M, on 2x NVIDIA Blackwell (CUDA0 = RTX 5070 Ti 16GB on PCIe Gen4 x16, CUDA1 = RTX 5070 12GB on Gen4 x4, sm_120), CUDA 13.x, `--split-mode layer --main-gpu 0` with `--fit` placing the layers, `llama-server` with MTP + ngram-mod speculative decoding and a large RAM prompt cache.**
+
+Target history: until 2026-12-03 the target was Qwen3.8-27B (`qwen35`) under `--split-mode tensor`. Carried patches that only help `qwen35` or `-sm tensor` stay carried until the next scout or sync re-evaluates them; do not start new work on them. For qwen4exp on this box `-sm layer` beats `-sm tensor` (the x4 link makes the per-layer cross-GPU reductions expensive, see ledger item 19). Launch notes: CUDA numbers the GPUs fastest first, which is not `nvidia-smi` order; `--fit` aborts if `-ngl`, `--tensor-split` or `--n-cpu-moe` is set; the default thread count (physical cores) is faster than adding SMT threads.
 
 Expect every change here to be long-lived. Upstream PRs are slow to merge, so assume our patches will be carried and rebased for months. Design for that:
 
@@ -286,7 +288,7 @@ Keep this list current. One line per patch: upstream PR (or `local`), short name
 - #26827 serialize MTP multi-ubatch decode - with -sm tensor, MTP catch-up after 100k+ token prefills queued ubatches against the same KV cache and could lock the host; the upstream test is pinned to the CPU backend here (it needs the abort callback)
 - #27451 prompt-cache OOM guard - a bad_alloc anywhere in building a `--cache-ram` entry (token clone, checkpoint list, push_back) skips caching instead of aborting; the checkpoint sharing is upstream #30137 (2026-11-06 sync), which replaced ours
 - #29143 d2t draft vocab for MTP sidecars - base for the local embedded trim below
-- local embedded MTP d2t trim - the MTP draft head uses a trimmed `nextn.shared_head_head` (d2t rows of output.weight) instead of the full ~248k-row output.weight; needs a model copy made by `scripts/fork/mtp-d2t.py`, without it nothing changes; tg +2-8% (49k draft vocab, probabilistic), MTP acceptance within a few hundredths
+- local embedded MTP d2t trim - the MTP draft head uses a trimmed `nextn.shared_head_head` (d2t rows of output.weight) instead of the full ~248k-row output.weight; needs a model copy made by `scripts/fork/mtp-d2t.py`, without it nothing changes; qwen35: tg +2-8% (49k draft vocab, probabilistic), MTP acceptance within a few hundredths; qwen4exp port (2026-12-04, UD-Q4_K_M, 49k draft vocab, -sm layer, one slot): np1 +31% per request, greedy decode +9-22%, np2 flat; greedy outputs differ no more than the unmodified model differs from itself
 - local ngram-mod/MTP cost routing (experimental, opt-in with `LLAMA_SPEC_COST_ROUTING=1`) - per-slot time per generated token selects the drafter, with periodic probes; repeat A/B lost the initial write gain, np2 throughput fell ~2% twice, and bounded-reasoning greedy checks differed in completed write/prose answers; fixed cooldown remains the default
 - #29187 fused GDN alpha/beta projections (experimental, default off) - set `GGML_CUDA_DISABLE_GDN_AB_FUSION=0` to opt in; target NVFP4+d2t A/B was flat (decode -0.1..-0.2%, two-slot throughput +0.3%), and actual kernel activation plus GPU numeric correctness remain unconfirmed; retain only for further diagnosis
 - local periodic hybrid prompt checkpoints - retain mid-prompt restore points using the existing checkpoint count and spacing limits, alongside message-boundary/end snapshots; avoids starting from zero when all boundary checkpoints are after the matching prefix
@@ -297,7 +299,7 @@ Keep this list current. One line per patch: upstream PR (or `local`), short name
 
 Fork scripts and the manual steps they need (ngram-mod table, trimmed MTP draft vocab): `scripts/fork/README.md`.
 
-Benchmark: `scripts/fork/bench_qwen38.py` (A/B vs a master build, see the header of the file).
+Benchmark: `scripts/fork/bench_qwen4.py` (A/B vs a master build, see the header of the file). Results from the Qwen3.8-27B era (`bench_qwen38.py`) are not comparable with qwen4 results.
 
 Target box layout: one checkout, no git worktrees (they fill the disk and drift). Build origin/master into `build-master/` and the candidate branch into `build/`, switching branches in between; `build-master/` binaries stay valid after the switch, but do not rebuild that dir while another branch is checked out. A/B runs use `--bin build-master/bin` vs `--bin build/bin`.
 

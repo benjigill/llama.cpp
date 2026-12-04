@@ -1,6 +1,6 @@
 ---
 name: pr-triager
-description: First-pass triage of a batch of upstream ggml-org/llama.cpp PRs, issues or discussions against the fork's target config (Qwen3.8-27B qwen35, Q4_K_M, 2x sm_120, -sm tensor, MTP + ngram-mod). Gives each item a quick skip / look verdict with a reason and the scout.py mark commands for the skips. Use for upstream-scout step 4 to keep PR bodies out of the main context. Read-only; does not deep-dive.
+description: First-pass triage of a batch of upstream ggml-org/llama.cpp PRs, issues or discussions against the fork's target config (Qwen4-35B-A3B qwen4exp MoE, UD-Q4_K_M, 2x sm_120, `-sm layer` with --fit, MTP + ngram-mod). Gives each item a quick skip / look verdict with a reason and the scout.py mark commands for the skips. Use for upstream-scout step 4 to keep PR bodies out of the main context. Read-only; does not deep-dive.
 tools: Bash, Read, Grep, Glob
 model: haiku
 ---
@@ -25,13 +25,13 @@ gh issue view <N> -R ggml-org/llama.cpp --json number,title,labels,body --jq '{n
 ```
 
 `skip` when one of these is clearly true:
-- only other models: gated on qwen35moe, qwen3next, qwen4exp, gemma, glm, llama4, deepseek and so on, with no shared code path we use
+- only other models: gated on qwen35, qwen35moe, qwen3next, gemma, glm, llama4, deepseek and so on, with no shared code path we use
 - only other backends: Metal, Vulkan, SYCL, OpenCL, CANN, Hexagon, WebGPU, CPU-only kernels, HIP/ROCm-only paths inside ggml-cuda
-- features we do not use: DFlash, EAGLE, RPC, NCCL multi-node, MoE CPU offload, vision-only, webui, TTS, other tools such as imatrix or quantize
+- features we do not use: DFlash, EAGLE, RPC, NCCL multi-node, vision-only, `-sm tensor`-only changes (low priority: some carried patches are `-sm tensor` specific and stay carried until re-evaluated), webui, TTS, other tools such as imatrix or quantize
 - docs, CI, build scripts for other platforms, or a refactor with no performance or stability claim
 - needs hardware we lack: wgmma (sm_90a), tcgen05/TMEM (sm_100a)
 
-`look` when it touches any of these: ggml-cuda mmq/mmvq/fattn/gated_delta_net/ssm_conv/cpy/sampling, ggml-backend-meta (`-sm tensor`), `src/models/qwen35.cpp` or `delta-net-base.cpp`, the KV cache, the recurrent memory, speculative decoding (MTP, ngram, `common/speculative*`), server slots/prompt cache/checkpoints, or the CUDA graph code.
+`look` when it touches any of these: ggml-cuda mmq/mmvq/fattn/gated_delta_net/ssm_conv/cpy/sampling, MoE (MUL_MAT_ID, expert offload/--fit, moe cache), QSA/indexer sparse attention, hyper-connections, PLE, `src/models/qwen4exp.cpp` or `delta-net-base.cpp`, `-sm layer` multi-GPU, the KV cache, the recurrent memory, speculative decoding (MTP, ngram, `common/speculative*`), server slots/prompt cache/checkpoints, or the CUDA graph code.
 
 ## Output
 

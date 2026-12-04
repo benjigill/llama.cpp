@@ -182,6 +182,19 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
     const auto nf = nextn_flags(ml, LLM_TENSOR_HC_ATTN_NORM);
     const int trunk_flags = nf.trunk;
     const int mtp_flags   = nf.mtp;
+    const bool mtp_only   = nf.trunk == TENSOR_NOT_REQUIRED; // the file holds only the NextN layers
+
+    // local: embedded MTP with a trimmed head (scripts/fork/mtp-d2t.py) - the target keeps the full output head, only nextn.shared_head_head has the d2t rows
+    int64_t n_vocab_mtp = n_vocab;
+    const ggml_tensor * d2t_meta = ml.get_tensor_meta("d2t");
+    if (!mtp_only && d2t_meta) {
+        n_vocab_mtp = d2t_meta->ne[0];
+        d2t = create_tensor(tn(LLM_TENSOR_D2T), { n_vocab_mtp }, mtp_flags);
+        if (d2t) {
+            LLAMA_LOG_INFO("%s: QWEN4EXP MTP using d2t draft-vocab trim of the embedded head (n_vocab_mtp = %lld)\n",
+                    __func__, (long long) n_vocab_mtp);
+        }
+    }
 
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, 0);
 
@@ -331,6 +344,13 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
         nextn.hc_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_NORM, "weight", il), { n_embd, hc }, mtp_flags | TENSOR_ALLOW_RESHAPE);
         nextn.hc_head_down = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_DOWN, "weight", il), { hc_dim, hc_lr }, mtp_flags);
         nextn.hc_head_up   = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_UP,   "weight", il), { hc_lr, hc_dim }, mtp_flags);
+        nextn.shared_head_head = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD, "weight", il), { n_embd, n_vocab_mtp }, mtp_flags | TENSOR_NOT_REQUIRED);
+    }
+
+    if (d2t) {
+        for (int il = n_layer; il < n_layer_all; ++il) {
+            GGML_ASSERT(layers[il].nextn.shared_head_head && "embedded d2t draft-vocab trim requires nextn.shared_head_head");
+        }
     }
 }
 
@@ -673,8 +693,27 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+    if (model.d2t) {
+        GGML_ASSERT(head_w->ne[1] == model.d2t->ne[0] && "QWEN4EXP MTP: LM head output dimension must match d2t draft vocabulary size");
+    }
+    cur = build_lora_mm(head_w, cur);
     cb(cur, "result_output", -1);
+
+    // local: scatter the draft logits back to the full vocab, -inf elsewhere
+    if (model.d2t) {
+        const int64_t n_draft_vocab = cur->ne[0];
+        const int64_t n_outputs     = cur->ne[1];
+        const int64_t n_vocab_full  = (int64_t) model.vocab.n_tokens();
+
+        ggml_tensor * logits = ggml_fill(ctx0,
+                ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab_full, n_outputs), -INFINITY);
+        cur = ggml_set_rows(ctx0, logits,
+                ggml_reshape_3d(ctx0, cur,       1,             n_draft_vocab, n_outputs),
+                ggml_reshape_3d(ctx0, model.d2t, n_draft_vocab, 1,             1));
+        cur = ggml_reshape_2d(ctx0, cur, n_vocab_full, n_outputs);
+        cb(cur, "result_output_d2t", -1);
+    }
     res->t_logits = cur;
 }
 

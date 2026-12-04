@@ -1,6 +1,6 @@
 ---
 name: upstream-scout
-description: Find open upstream ggml-org/llama.cpp PRs, issues and discussions worth adopting to make the fork's Qwen3.8-27B setup faster or more stable, and re-check carried or watched upstream PRs for merges, closures and new revisions. Use when asked to scout, review, triage or look through upstream PRs/issues for performance candidates or things to cherry-pick. Not for merging upstream master into the fork (upstream-sync) or for researching techniques that no upstream PR or issue covers yet (perf-research).
+description: Find open upstream ggml-org/llama.cpp PRs, issues and discussions worth adopting to make the fork's Qwen4-35B-A3B (qwen4exp MoE) setup faster or more stable, and re-check carried or watched upstream PRs for merges, closures and new revisions. Use when asked to scout, review, triage or look through upstream PRs/issues for performance candidates or things to cherry-pick. Not for merging upstream master into the fork (upstream-sync) or for researching techniques that no upstream PR or issue covers yet (perf-research).
 ---
 
 # Upstream scout
@@ -19,24 +19,24 @@ Read the "Fork Policy" section of `AGENTS.md` first. Its "Carried patches" list 
 
 ## Target config: what "applies to us" means
 
-Check every candidate against this, from the code, not the title. `SERVER_ARGS`, `PRODUCTION_ARGS` and `ENV_DEFAULTS` in `scripts/fork/bench_qwen38.py` mirror the production launch; read them when a PR depends on a flag.
+Check every candidate against this, from the code, not the title. `SERVER_ARGS`, `PRODUCTION_ARGS` and `ENV_DEFAULTS` in `scripts/fork/bench_qwen4.py` mirror the production launch; read them when a PR depends on a flag.
 
 | Area | Our setup | Typical reason a PR does not apply |
 | --- | --- | --- |
-| Model | arch `qwen35`, dense 27B, 64 layers = 48 GDN (gated delta net) + 16 full attention, embedded MTP head (`nextn`). Graph: `src/models/qwen35.cpp`, `src/models/delta-net-base.cpp` | gated on `qwen35moe`, `qwen3next` or `qwen4exp` (Qwen3.8-Flash-Next), which are other models |
-| Weights | Q4_K_M: mostly Q4_K, Q6_K for `output.weight` and part of `ffn_down`/`attn_v` (the usual llama.cpp recipe; confirm per tensor from `bench-results/model-dump.txt`, perf-research step 1, when a PR depends on it); small GDN and norm tensors F32. Optional d2t copy: trimmed Q6_K MTP head | fast path only for BF16/F16/Q8_0/NVFP4/MXFP4 weights |
-| GPUs | RTX 5070 12 GB (48 SMs, 672 GB/s) + RTX 5070 Ti 16 GB (70 SMs, 896 GB/s), sm_120, CUDA 13.x, PCIe with P2P, no NVLink | uses wgmma (Hopper sm_90a), tcgen05/TMEM (datacenter Blackwell sm_100a) or more shared memory per block than sm_120 allows (about 99 KB, like sm_86/89; check `sharedMemPerBlockOptin` with `nvidia-smi` or deviceQuery if a PR is near the limit); speedup measured only on H100/B200 |
-| VRAM | the 12 GB card is the ceiling under `--tensor-split 15,13` | adds per-device buffers that do not fit |
-| Split | `--split-mode tensor` (meta backend, `ggml/src/ggml-backend-meta.cpp`), `--main-gpu 1`; the slower card bounds every layer | only touches `-sm layer`/`row`, NCCL multi-node, RPC |
-| Batch shapes | decode 1 token per slot; MTP verify up to 4 tokens (`--spec-draft-n-max 3`); ngram-mod verify up to 65 tokens; `-np 2` combines two slots; prefill `-ub 512 -b 2048` | only for batch > 512, or only for exactly 1 token when we verify 4 |
-| Attention | flash attention on; KV cache q8_0 K / q4_0 V (draft KV the same); up to 160k tokens per slot, 262144 shared pool (`--kv-unified`) | FA path only for f16 or same-type K/V; head dims we do not have |
+| Model | arch `qwen4exp` (Qwen4-35B-A3B), 40 layers = 30 GDN (gated delta net) + 10 QSA sparse-attention layers with an indexer; 256 experts top-8 (expert width 512) + a shared expert; 4 hyper-connection streams; per-layer n-gram embedding (PLE) table of 10.7 GiB kept in host RAM via lazy mmap; one embedded MTP block. Graph: `src/models/qwen4exp.cpp`, `src/models/delta-net-base.cpp` | gated on `qwen35`, `qwen35moe` or `qwen3next`, which are other models |
+| Weights | Unsloth UD-Q4_K_M (32.8 GiB file, ~22 GiB of GPU weights; the rest is PLE in host RAM): mixed per-tensor quants, mostly Q4_K with Q6_K and others where Unsloth raised them (confirm per tensor from `bench-results/model-dump.txt`, perf-research step 1, when a PR depends on it); small GDN and norm tensors F32. Optional d2t copy: trimmed Q6_K MTP head | fast path only for BF16/F16/Q8_0/NVFP4/MXFP4 weights |
+| GPUs | CUDA0 = RTX 5070 Ti 16 GB (70 SMs, 896 GB/s, PCIe Gen4 x16) + CUDA1 = RTX 5070 12 GB (48 SMs, 672 GB/s, PCIe Gen4 x4) (CUDA order, not nvidia-smi order), sm_120, CUDA 13.x, no NVLink; Ryzen 5 3600 (6 cores), 128 GB RAM | uses wgmma (Hopper sm_90a), tcgen05/TMEM (datacenter Blackwell sm_100a) or more shared memory per block than sm_120 allows (about 99 KB, like sm_86/89; check `sharedMemPerBlockOptin` with `nvidia-smi` or deviceQuery if a PR is near the limit); speedup measured only on H100/B200 |
+| VRAM | 28 GB total for ~22 GiB of weights plus KV; `--fit` places the layers (no `-ngl`/`-ts`/`-ncmoe`, it aborts if they are set) | adds per-device buffers that do not fit |
+| Split | `--split-mode layer --main-gpu 0` with `--fit`. `-sm tensor` lost to `-sm layer` for qwen4exp here: the x4 link makes the per-layer cross-GPU reductions expensive (ledger item 19) | only touches `-sm tensor` (meta backend, `ggml/src/ggml-backend-meta.cpp`; low priority, some carried patches are specific to it and stay carried until re-evaluated), `row`, NCCL multi-node, RPC |
+| Batch shapes | decode 1 token per slot; MTP verify up to 4 tokens (`--spec-draft-n-max 3`); ngram-mod verify up to 65 tokens; `-np 1`; prefill `-ub 512 -b 2048`; MoE: MUL_MAT_ID with top-8 of 256 experts | only for batch > 512, or only for exactly 1 token when we verify 4 |
+| Attention | flash attention on; KV cache q5_1 K / q4_0 V (draft KV the same); `-c 150000`, one slot, `--kv-unified`. QSA layers use an indexer for sparse attention | FA path only for f16 or same-type K/V; head dims we do not have |
 | GDN | MTP keeps `n_rs_seq` rollback snapshots, so the GDN op runs with K = n_rs_seq + 1 > 1. The fork runs chunked prefill on the prefix and the recurrent kernel on the K - 1 tail (local patch) | kernel only for K == 1 |
 | Speculation | `--spec-type draft-mtp,ngram-mod`, probabilistic draft sampling at temp 1.0 (top_p 0.95, top_k 20), ngram-mod n-max 64 / n-min 8 / n-match 24, fork-local ngram-mod table changes, on-device spec checkpoints (`LLAMA_SPEC_CKPT_ON_DEVICE=1`) | DFlash, EAGLE or draft-model-only paths |
-| Server | `llama-server -np 2 --kv-unified --kv-unified-per-slot 160000`, `--cache-ram 80000` prompt cache with hybrid checkpoints, reasoning budget, jinja, mmproj loaded. Workload: scheduled automations sharing a long system prompt, plus interactive coding | webui, other tools, vision-only paths |
+| Server | `llama-server -np 1 -c 150000 --kv-unified`, `--cache-ram 80000` prompt cache with hybrid checkpoints, reasoning budget, jinja, mmproj loaded. Workload: scheduled automations sharing a long system prompt, plus interactive coding | webui, other tools, vision-only paths |
 | Build | `-DCMAKE_CUDA_ARCHITECTURES=120`, all FA K/V quant pairs compiled, CUDA graphs | needs a build option we do not set (record it; see step 2) |
 
 Where the time goes: if the ledger has a "Profile baseline" section (written by perf-research), use its shares. Otherwise use these priors and say they are priors:
-- decode is memory-bound. Q4_K/Q6_K mat-vec (MMVQ) for the verify batch is most of it, then the GDN recurrent kernel, FA vec at long context, copies between the two GPUs under `-sm tensor`, and host overhead per token (sampling over a ~248k vocab, speculation bookkeeping, checkpoint copies).
+- decode is memory-bound. Expert mat-vec (MUL_MAT_ID, top-8 of 256) and Q4_K/Q6_K mat-vec (MMVQ) for the verify batch are most of it, then the GDN recurrent kernel, the QSA indexer and FA vec at long context, PLE lookups from host RAM, the cross-GPU copy between layer groups over the x4 link, and host overhead per token (sampling over a ~248k vocab, speculation bookkeeping, checkpoint copies).
 - prefill is Q4_K MMQ, then chunked GDN and FA MMA.
 
 ## Delegation (save tokens)
@@ -134,9 +134,9 @@ How to read it:
 ### 4. Triage pass
 
 Go through the PRs (roughly score >= 8), issues (>= 12) and every listed discussion. Decide from the title, the paths and a quick look at the body whether the item can affect our config. Skip quickly:
-- other models (qwen35moe/qwen3next/qwen4exp gates, Gemma, GLM, ...)
+- other models (qwen35/qwen35moe/qwen3next gates, Gemma, GLM, ...)
 - other backends, HIP-only code inside `ggml-cuda`, CPU paths
-- features we do not use (DFlash, RPC, NCCL multi-node, MoE offload, vision-only)
+- features we do not use (DFlash, RPC, NCCL multi-node, vision-only) and `-sm tensor`-only changes (low priority, see the Split row)
 - refactors with no performance or stability claim
 
 Record skips so they do not come back, several per command:
@@ -148,7 +148,7 @@ python3 $P mark <N> skip "qwen3next only" && python3 $P mark <M> skip "HIP wave6
 
 For issues and discussions:
 - **Perf reports or regressions on our path**: find the linked fix (`gh issue view <N> -R ggml-org/llama.cpp --comments`, `gh pr list -R ggml-org/llama.cpp --state all --search "<N> in:body"`). The fix PR is the candidate.
-- **Bugs in our exact config** (MTP + `-sm tensor` + ngram-mod + prompt cache + `-np 2`): check whether a carried patch already fixes it (for example #26827 for MTP lockups under `-sm tensor`). Otherwise report it as a risk.
+- **Bugs in our exact config** (MTP + `-sm layer` + --fit + ngram-mod + prompt cache + `-np 1`): check whether a carried patch already fixes it (for example #26827 for MTP lockups under `-sm tensor`). Otherwise report it as a risk.
 - **A clear diagnosis with no fix**: note it as a seed for perf-research.
 - **Show-and-tell forks and benchmarks on similar hardware**: look for concrete patches or branches and numbers. Match each idea to an upstream PR if one exists; otherwise it is a perf-research seed.
 
@@ -166,8 +166,8 @@ python3 .claude/skills/upstream-scout/scout.py check <N>
 Read the diff and answer each question, quoting the line that decides it:
 1. **Gate**: what enables the new path (arch, weight type, batch or `ne11` range, head dim, K == 1, compute capability, env var, split mode)? Does our config pass it?
 2. **Hardware**: does it need features sm_120 lacks? Was the speedup measured on similar GPUs (RTX 50xx carries over best; H100/B200 numbers do not)?
-3. **Shapes**: which of our shapes does it hit (decode 1-8 tokens, verify up to 65, prefill ubatch 512, context up to 160k)?
-4. **Multi-GPU**: does it work under `-sm tensor` with an uneven split? Does it add per-device memory?
+3. **Shapes**: which of our shapes does it hit (decode 1-8 tokens, verify up to 65, prefill ubatch 512, context up to 150k)?
+4. **Multi-GPU**: does it work under `-sm layer` with --fit placement? Does it add per-device memory?
 5. **Speculation and state**: does it interact with MTP, ngram-mod, rollback snapshots, on-device checkpoints or the prompt cache?
 6. **Gain for us**: kernel speedup x share of the step time. Do not copy upstream's end-to-end number. If you cannot estimate it, write "unknown, needs A/B".
 7. **Carry cost**: size, `check` overlap and conflicts, which carried patch it touches, and whether it is likely to merge soon (maintainer approval, active review). A PR about to merge may be better waited for unless the gain is large.
@@ -241,16 +241,16 @@ Hand the user the commands for the Linux box, fully written out:
 pkill -f llama-server
 
 # 1. baseline: build origin/master into build-master/ (same checkout, no worktree)
-#    FA_QUANTS=q8_0-q4_0 matches our KV types; a default build converts K/V to f16 for FA decode
+#    FA_QUANTS adds q5_1-q4_0 (our KV types) and keeps the defaults; a missing pair converts K/V to f16 for FA decode
 git status --short --untracked-files=no   # must be empty before switching branches
 git fetch origin
 git switch --detach origin/master
-cmake -B build-master -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q8_0-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build-master -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-master -j
 
 # 2. candidate into build/ (from here on, do not rebuild build-master: it would compile the branch)
 git switch feat/<short-name> && git pull --ff-only
-cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q8_0-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
 # 3. correctness of the touched ops on both GPUs (every line must say OK)
@@ -262,13 +262,13 @@ build-master/bin/test-backend-ops perf -b CUDA0 -o <OPS>
 build/bin/test-backend-ops perf -b CUDA0 -o <OPS>
 
 # 5. end-to-end A/B (results in bench-results/<label>)
-python3 scripts/fork/bench_qwen38.py run --bin build-master/bin --label master --model "$M" --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite <suites>
-python3 scripts/fork/bench_qwen38.py run --bin build/bin --label <short-name> --model "$M" --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite <suites>
-python3 scripts/fork/bench_qwen38.py compare bench-results/master bench-results/<short-name>
+python3 scripts/fork/bench_qwen4.py run --bin build-master/bin --label master --model "$M" --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite <suites>
+python3 scripts/fork/bench_qwen4.py run --bin build/bin --label <short-name> --model "$M" --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite <suites>
+python3 scripts/fork/bench_qwen4.py compare bench-results/master bench-results/<short-name>
 
 # 6. numeric changes only: KL divergence vs master (scripts/get-wikitext-2.sh downloads the text)
-build-master/bin/llama-perplexity -m "$M" -f wikitext-2-raw/wiki.test.raw --chunks 32 --kl-divergence-base bench-results/kld-master.bin -sm tensor -ts 15,13 -mg 1 -ngl 999 -fa on -ctk q8_0 -ctv q4_0
-build/bin/llama-perplexity -m "$M" -f wikitext-2-raw/wiki.test.raw --chunks 32 --kl-divergence-base bench-results/kld-master.bin --kl-divergence -sm tensor -ts 15,13 -mg 1 -ngl 999 -fa on -ctk q8_0 -ctv q4_0
+build-master/bin/llama-perplexity -m "$M" -f wikitext-2-raw/wiki.test.raw --chunks 32 --kl-divergence-base bench-results/kld-master.bin -sm layer -mg 0 -fa on -ctk q5_1 -ctv q4_0
+build/bin/llama-perplexity -m "$M" -f wikitext-2-raw/wiki.test.raw --chunks 32 --kl-divergence-base bench-results/kld-master.bin --kl-divergence -sm layer -mg 0 -fa on -ctk q5_1 -ctv q4_0
 ```
 
 Keep the patch only if the numbers support it. Then:
