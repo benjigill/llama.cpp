@@ -1,16 +1,17 @@
 # Fork scripts
 
-Tools for this fork's target setup (Qwen3.8-27B Q4_K_M, 2 GPUs, `llama-server` with MTP + ngram-mod speculation). The Fork Policy section of `AGENTS.md` has the list of carried patches; this file explains how to use the pieces that need a manual step.
+Tools for this fork's target setup (Qwen4-35B-A3B UD-Q4_K_M, arch `qwen4exp`, 2 GPUs with `-sm layer` and `--fit`, `llama-server` with MTP + ngram-mod speculation). Until 2026-12-03 the target was Qwen3.8-27B (`qwen35`); the scripts still accept `qwen35` models, but results, ngram tables and d2t copies from that model do not carry over. The Fork Policy section of `AGENTS.md` has the list of carried patches; this file explains how to use the pieces that need a manual step.
 
 Everything these scripts produce from your own data (corpora, ngram tables, trimmed model copies, bench results) is private: keep it out of the repo.
 
 | Script | What it's for |
 | --- | --- |
-| `bench_qwen38.py` | A/B benchmark of two builds or two models (`run`, then `compare`) |
+| `bench_qwen4.py` | A/B benchmark of two builds or two models (`run`, then `compare`) |
 | `server-risk-checks.py` | Probe long-context recall and per-slot MTP acceptance against a running server |
 | `ngram-corpus.py` | Collect repos, text and chat transcripts into a corpus for an ngram-mod table |
-| `mtp-d2t.py` | Make a model copy whose MTP draft step uses a trimmed vocabulary (faster drafts) |
-| `mmproj-q8_0.py` | Requantize an F16 mmproj (vision projector) GGUF to Q8_0 |
+| `mtp-d2t.py` | Make a model copy whose MTP draft step uses a trimmed vocabulary (faster drafts); `qwen4exp` and `qwen35` |
+| `mmproj-q8_0.py` | Requantize an F16 mmproj (vision projector) GGUF to Q8_0 (any arch; the Qwen4 vision tower is a Qwen3-VL ViT) |
+| `keep-nvfp4-quantize.sh` | Recipe: quantize an NVFP4 checkpoint to a hybrid GGUF that keeps the NVFP4 tensors as they are |
 | `leak-check.sh` | Commit hook that blocks local paths, emails and other private strings |
 
 Each script's header comment has the full usage.
@@ -27,14 +28,14 @@ Add `--fp8-as-q8` to store only the FP8-origin weights as Q8_0 instead of BF16. 
 
 ## Production-like latency and long-context benchmark
 
-`bench_qwen38.py run --production` uses the server startup's 262144-token shared KV pool, two slots capped at 160000 tokens each, probabilistic MTP drafting, draft KV types and CUDA checkpoint settings. It leaves the existing micro and batched suites unchanged. Pass `--mmproj <mmproj.gguf>` to match the multimodal load, and `--ngram-table <table.bin>` to match the primed ngram-mod table. The script copies that table for each server start, so benchmarking never changes the original.
+`bench_qwen4.py run --production` uses the production launch: one slot with a 150000-token unified KV cache, `-sm layer --main-gpu 0` with `--fit` placing the layers, q5_1/q4_0 KV for the target and the draft, and probabilistic MTP drafting. It leaves the existing micro and batched suites unchanged. Pass `--mmproj <mmproj.gguf>` to match the multimodal load, and `--ngram-table <table.bin>` to match the primed ngram-mod table. The script copies that table for each server start, so benchmarking never changes the original.
 
-`--suite long-context` measures streamed time to the first generated content or reasoning chunk (not the initial role event), prompt throughput and cache reuse at approximately 8192, 32768, 128000 and 155000 tokens. The script measures actual chat-template token counts before sending each prompt, records processed and cached tokens, and exercises two simultaneous slots through 128000 tokens when `--production` is set. It does not try two 155000-token slots: they cannot both fit in the 262144-token pool. Each depth gets one cold request and one warm request; the context suite is intentionally costly.
+`--suite long-context` measures streamed time to the first generated content or reasoning chunk (not the initial role event), prompt throughput and cache reuse at approximately 8192, 32768, 100000 and 140000 tokens. The script measures actual chat-template token counts before sending each prompt and records processed and cached tokens. The old two-slot depth test is skipped, since production runs one slot; the parallel suite still covers two slots at short depths. Each depth gets one cold request and one warm request; the context suite is intentionally costly.
 
 ```sh
-python3 scripts/fork/bench_qwen38.py run --bin <base-build/bin> --label baseline --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite long-context,decode,parallel
-python3 scripts/fork/bench_qwen38.py run --bin <candidate-build/bin> --label candidate --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite long-context,decode,parallel
-python3 scripts/fork/bench_qwen38.py compare bench-results/baseline bench-results/candidate
+python3 scripts/fork/bench_qwen4.py run --bin <base-build/bin> --label baseline --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite long-context,decode,parallel
+python3 scripts/fork/bench_qwen4.py run --bin <candidate-build/bin> --label candidate --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite long-context,decode,parallel
+python3 scripts/fork/bench_qwen4.py compare bench-results/baseline bench-results/candidate
 ```
 
 Use `--suite decode,parallel` for a shorter decode/concurrency run, or `--server-extra "--spec-type draft-mtp"` on both builds to isolate MTP from ngram-mod. Stop other servers using the GPUs first. Results and server logs go under `bench-results/` and stay private; compare the same suite and flags on both builds.
@@ -57,14 +58,14 @@ JSON summaries go to stdout, without response text. Exit codes: 0 = no failure s
 
 ## Pending CUDA adoption checks
 
-The checkpoint change from ggml-org/llama.cpp#29509 and graph recapture change from ggml-org/llama.cpp#29768 need target-GPU A/B before retention. Build the unchanged baseline and candidate separately with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q8_0-q4_0`; use the same model, mmproj, ngram table and environment.
+The checkpoint change from ggml-org/llama.cpp#29509 and graph recapture change from ggml-org/llama.cpp#29768 need target-GPU A/B before retention. Build the unchanged baseline and candidate separately with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0`; use the same model, mmproj, ngram table and environment.
 
 ```sh
-cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q8_0-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-python3 scripts/fork/bench_qwen38.py run --bin <baseline-build/bin> --label scout-base --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache
-python3 scripts/fork/bench_qwen38.py run --bin build/bin --label scout-candidate --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache
-python3 scripts/fork/bench_qwen38.py compare bench-results/scout-base bench-results/scout-candidate
+python3 scripts/fork/bench_qwen4.py run --bin <baseline-build/bin> --label scout-base --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache
+python3 scripts/fork/bench_qwen4.py run --bin build/bin --label scout-candidate --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache
+python3 scripts/fork/bench_qwen4.py compare bench-results/scout-base bench-results/scout-candidate
 ```
 
 Before the graph A/B, confirm both GPU startup lines report VMM and count `CUDA graph warmup reset` lines in baseline logs from a production-like debug-verbosity run (`-lv 4` or higher). A Release build still logs these lines at debug verbosity. Check again with the candidate; rare baseline resets mean little potential gain. The benchmark sets `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1` in production mode, but `new_pool_for_device` still selects the VMM scratch pool when compiled with `GGML_USE_VMM` and the device reports VMM support.
@@ -75,17 +76,17 @@ For checkpoint memory, use a long prompt with MTP and inspect `created context c
 
 When both `ngram-mod` and `draft-mtp` are the only configured speculators, the server chooses per slot using measured time from drafting through verification and any checkpoint replay, divided by the number of tokens produced. Each source has a 1/8-weight moving estimate; MTP must be at least 5% faster to displace ngram. It tries ngram first, then MTP to establish estimates, and probes the other choice every 32 rounds. An ngram miss still falls through to MTP. The estimates reset with each request and appear in the slot timing log. Other speculative configurations keep their existing ordering and cooldown.
 
-The fixed ngram-first policy and low-acceptance cooldown remain the default (unset or `LLAMA_SPEC_COST_ROUTING=0`); `LLAMA_SPEC_COST_ROUTING=1` opts into experimental cost routing. Set the variable on the `bench_qwen38.py run` command so its child server inherits it. Compare both decode and parallel suites with the same model, table and seeds; the policy affects decode, not cold prefill.
+The fixed ngram-first policy and low-acceptance cooldown remain the default (unset or `LLAMA_SPEC_COST_ROUTING=0`); `LLAMA_SPEC_COST_ROUTING=1` opts into experimental cost routing. Set the variable on the `bench_qwen4.py run` command so its child server inherits it. Compare both decode and parallel suites with the same model, table and seeds; the policy affects decode, not cold prefill.
 
 Repeat the A/B runs in alternating order before interpreting small changes, especially for `-np 2`. The `--reps` flag repeats decode requests but not the six-request parallel suite. To check greedy correctness, run `--suite decode --greedy-check` with each policy and compare the results. This sends temperature 0 requests and stores hashes of complete responses and separate content, reasoning, tool-call and finish-reason hashes, not response text. `compare` reports exact and per-field match counts and fails if any complete responses differ. With the production reasoning budget and 768-token response limit, all nine fixed-policy responses and all nine cost-policy responses ended before visible content; matching empty content hashes do not validate answers. Use `--greedy-reasoning-budget 128` to limit reasoning for this check only. A 2048-token limit was insufficient to finish the long edit task in either policy; use a larger `--max-tokens` for a completed-answer check. The comparison also requires visible, completed answers and refuses to compare different budgets or token limits. This shorter reasoning workload is a control, not a correctness check of the full production reasoning trace or a distribution test at temperature 1.
 
 ```sh
-LLAMA_SPEC_COST_ROUTING=0 python3 scripts/fork/bench_qwen38.py run --bin build/bin --label spec-fixed --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode,parallel
-LLAMA_SPEC_COST_ROUTING=1 python3 scripts/fork/bench_qwen38.py run --bin build/bin --label spec-cost --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode,parallel
-python3 scripts/fork/bench_qwen38.py compare bench-results/spec-fixed bench-results/spec-cost
-LLAMA_SPEC_COST_ROUTING=0 python3 scripts/fork/bench_qwen38.py run --bin build/bin --label spec-fixed-complete --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode --greedy-check --greedy-reasoning-budget 128 --max-tokens 8192
-LLAMA_SPEC_COST_ROUTING=1 python3 scripts/fork/bench_qwen38.py run --bin build/bin --label spec-cost-complete --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode --greedy-check --greedy-reasoning-budget 128 --max-tokens 8192
-python3 scripts/fork/bench_qwen38.py compare bench-results/spec-fixed-complete bench-results/spec-cost-complete
+LLAMA_SPEC_COST_ROUTING=0 python3 scripts/fork/bench_qwen4.py run --bin build/bin --label spec-fixed --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode,parallel
+LLAMA_SPEC_COST_ROUTING=1 python3 scripts/fork/bench_qwen4.py run --bin build/bin --label spec-cost --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode,parallel
+python3 scripts/fork/bench_qwen4.py compare bench-results/spec-fixed bench-results/spec-cost
+LLAMA_SPEC_COST_ROUTING=0 python3 scripts/fork/bench_qwen4.py run --bin build/bin --label spec-fixed-complete --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode --greedy-check --greedy-reasoning-budget 128 --max-tokens 8192
+LLAMA_SPEC_COST_ROUTING=1 python3 scripts/fork/bench_qwen4.py run --bin build/bin --label spec-cost-complete --model "$M" --mmproj "$MP" --production --ngram-table "$NG" --suite decode --greedy-check --greedy-reasoning-budget 128 --max-tokens 8192
+python3 scripts/fork/bench_qwen4.py compare bench-results/spec-fixed-complete bench-results/spec-cost-complete
 ```
 
 If greedy output differs, rerun each policy with a new label and compare it against itself before interpreting the cross-policy difference. Increase `--max-tokens` on both runs if the comparison reports unfinished answers. Leave cost routing disabled for production until it is validated.
@@ -103,6 +104,8 @@ build/bin/llama-ngram-mod-build -m <model.gguf> -o <table.bin> --size 4096 corpu
 ```
 
 `--append` extends an existing table. Plan the table at 3-4x the corpus size in MiB so it stays under half full.
+
+A table holds token ids, so it belongs to one tokenizer. A Qwen3.8 table may still load with Qwen4 (the loader only checks the vocabulary size), but the `qwen4` pre-tokenizer splits text differently (`ignore_merges`), so its n-grams do not match Qwen4's tokens. Build a new table with the Qwen4 model (`-m <qwen4-model.gguf>`) from the same corpus.
 
 ## Trimmed MTP draft vocabulary (`mtp-d2t.py`)
 
@@ -128,8 +131,10 @@ python3 scripts/fork/mtp-d2t.py <model.gguf> <model-d2t.gguf> --n-draft 49152 --
 #   --corpus corpus.txt --server http://127.0.0.1:8080
 ```
 
-Then start `llama-server` with `-m <model-d2t.gguf>` (everything else unchanged; the ngram-mod table still works, the vocabulary size is the same). The load log shows `QWEN35 MTP using d2t draft-vocab trim of the embedded head (n_vocab_mtp = ...)`.
+Then start `llama-server` with `-m <model-d2t.gguf>` (everything else unchanged; the ngram-mod table still works, the vocabulary size is the same). The load log shows `QWEN4EXP MTP using d2t draft-vocab trim of the embedded head (n_vocab_mtp = ...)` (`QWEN35 ...` for a qwen35 model).
 
 - Rebuild the copy when your traffic changes a lot (run it again from the original GGUF with a fresh table), or when you update the base model.
-- It needs disk space for a full model copy. Under `-sm tensor` the small projection is kept whole on each GPU (~200 MB each at 49152).
+- It needs disk space for a full model copy. A split model (`<name>-00001-of-0000N.gguf`) is read from all its shards when you pass the first one, and the copy is written as one merged file.
+- Under `-sm tensor` the small projection is kept whole on each GPU (~200 MB each at 49152 for qwen35, about half that for qwen4exp with `n_embd` 2048).
+- For qwen4exp the full output head is 248320 x 2048 (about 0.5 GiB at its quant type), read once per draft token; the MTP block itself is one sparse-attention layer with 8 small experts, so the head is most of the draft cost.
 - Measured on the target machine: 49152 kept greedy acceptance closer to the original than 32768 at the same speed; with probabilistic drafting decode was +2.6 to +8.5% faster. Smaller sets draft faster but miss more tokens.

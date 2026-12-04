@@ -1,6 +1,6 @@
 ---
 name: perf-research
-description: Research new techniques and designs, beyond what upstream llama.cpp PRs and issues already cover, that could raise prompt processing or decode speed for the fork's Qwen3.8-27B setup. Profiles first, then proposes ranked, falsifiable ideas into the improvement ledger. Use when asked for novel or new approaches, first-principles performance analysis, a profiling study, or ideas once the upstream candidate list is exhausted. Not for triaging existing upstream PRs/issues (upstream-scout) or merging upstream master (upstream-sync).
+description: Research new techniques and designs, beyond what upstream llama.cpp PRs and issues already cover, that could raise prompt processing or decode speed for the fork's Qwen4-35B-A3B (qwen4exp MoE) setup. Profiles first, then proposes ranked, falsifiable ideas into the improvement ledger. Use when asked for novel or new approaches, first-principles performance analysis, a profiling study, or ideas once the upstream candidate list is exhausted. Not for triaging existing upstream PRs/issues (upstream-scout) or merging upstream master (upstream-sync).
 ---
 
 # Perf research
@@ -42,7 +42,7 @@ If upstream candidates are still open, or the last scan is more than ~3 weeks ol
 Ideas without a profile are guesses. If the ledger has a "Profile baseline" section, check whether hot code has changed since its date:
 
 ```bash
-git log --oneline --since=<baseline-date> master -- ggml/src/ggml-cuda src/models/qwen35.cpp src/models/delta-net-base.cpp ggml/src/ggml-backend-meta.cpp common/speculative.cpp common/ngram-mod.cpp tools/server/server-context.cpp
+git log --oneline --since=<baseline-date> master -- ggml/src/ggml-cuda src/models/qwen4exp.cpp src/models/delta-net-base.cpp ggml/src/ggml-backend-meta.cpp common/speculative.cpp common/ngram-mod.cpp tools/server/server-context.cpp
 ```
 
 If nothing relevant changed, reuse the baseline. Otherwise hand the user the commands below, written out in full (fill in what you know; keep `<model.gguf>` and `<table.bin>` as placeholders). Decode runs inside CUDA graphs, and nsys reports a whole graph as one item by default. `--cuda-graph-trace node` is required for a per-kernel decode breakdown.
@@ -57,22 +57,22 @@ nsys profile --help | grep -A2 cuda-graph-trace
 python3 gguf-py/gguf/scripts/gguf_dump.py <model.gguf> > bench-results/model-dump.txt
 
 # 2. end-to-end baseline (results in bench-results/research-base)
-python3 scripts/fork/bench_qwen38.py run --bin build/bin --label research-base --model <model.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,long-context
+python3 scripts/fork/bench_qwen4.py run --bin build/bin --label research-base --model <model.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,long-context
 
 # 3. kernel shares without speculation: prefill (pp512) and plain decode (tg64), separately
 nsys profile -o bench-results/prof-pp --force-overwrite true --trace cuda,nvtx --cuda-graph-trace node --sample none --cpuctxsw none \
-  build/bin/llama-bench -m <model.gguf> -sm tensor -ts 15/13 -mg 1 -ngl 999 -fa 1 -ctk q8_0 -ctv q4_0 -b 2048 -ub 512 -p 512 -n 0 -r 3
+  build/bin/llama-bench -m <model.gguf> -sm layer -mg 0 -fa 1 -ctk q5_1 -ctv q4_0 -b 2048 -ub 512 -p 512 -n 0 -r 3
 nsys profile -o bench-results/prof-tg --force-overwrite true --trace cuda,nvtx --cuda-graph-trace node --sample none --cpuctxsw none \
-  build/bin/llama-bench -m <model.gguf> -sm tensor -ts 15/13 -mg 1 -ngl 999 -fa 1 -ctk q8_0 -ctv q4_0 -p 0 -n 64 -r 3
+  build/bin/llama-bench -m <model.gguf> -sm layer -mg 0 -fa 1 -ctk q5_1 -ctv q4_0 -p 0 -n 64 -r 3
 
 # 4. the real server loop: MTP + ngram-mod, production flags, one warm-up request and one long decode
 cp <table.bin> bench-results/prof-table.bin
 GGML_CUDA_GRAPH_OPT=1 CUDA_DEVICE_MAX_CONNECTIONS=1 CUDA_SCALE_LAUNCH_QUEUES=4x GGML_CUDA_P2P=1 CUDA_VISIBLE_DEVICES=0,1 \
 LLAMA_SPEC_CKPT_ON_DEVICE=1 GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 \
 nsys profile -o bench-results/prof-server --force-overwrite true --trace cuda,nvtx,osrt --cuda-graph-trace node --sample none --cpuctxsw none \
-  build/bin/llama-server -m <model.gguf> --port 8080 -c 262144 -np 2 --kv-unified --kv-unified-per-slot 160000 \
-  --split-mode tensor --tensor-split 15,13 --main-gpu 1 --n-gpu-layers 999 -b 2048 -ub 512 -t 8 --threads-batch 12 \
-  --flash-attn on --cache-type-k q8_0 --cache-type-v q4_0 -ctkd q8_0 -ctvd q4_0 --jinja --cache-ram 80000 \
+  build/bin/llama-server -m <model.gguf> --port 8080 -c 150000 -np 1 --kv-unified \
+  --split-mode layer --main-gpu 0 -b 2048 -ub 512 \
+  --flash-attn on --cache-type-k q5_1 --cache-type-v q4_0 -ctkd q5_1 -ctvd q4_0 --jinja \
   --spec-type draft-mtp,ngram-mod --spec-draft-n-max 3 --spec-draft-sampling probabilistic \
   --spec-ngram-mod-n-max 64 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-match 24 --spec-ngram-mod-file bench-results/prof-table.bin &
 until curl -sf http://127.0.0.1:8080/health >/dev/null; do sleep 2; done
@@ -89,7 +89,7 @@ for r in prof-pp prof-tg prof-server; do
 done
 nsys stats --report cuda_gpu_trace --format csv --output bench-results/prof-server bench-results/prof-server.nsys-rep
 
-# 6. per-op speed on each GPU (the slower card bounds every layer under -sm tensor)
+# 6. per-op speed on each GPU (CUDA1, the RTX 5070 on a Gen4 x4 link, is the slower card under -sm layer)
 build/bin/test-backend-ops perf -b CUDA0 -o MUL_MAT -p 'type_a=(q4_K|q6_K)'
 build/bin/test-backend-ops perf -b CUDA1 -o MUL_MAT -p 'type_a=(q4_K|q6_K)'
 build/bin/test-backend-ops perf -b CUDA0 -o GATED_DELTA_NET,FLASH_ATTN_EXT,SSM_CONV
@@ -114,7 +114,7 @@ Analyse:
 
 For each phase, compare measured time with a ceiling. Take the numbers from the profile and the model dump, not from memory.
 
-- **Decode floor per verify step**: for each GPU, the weight bytes on that device (from the dump and the 15/13 split) plus KV read for the 16 attention layers at the current depth plus GDN state read and write, divided by its bandwidth (5070: 672 GB/s, 5070 Ti: 896 GB/s). The floor is the max over the GPUs, plus measured communication and launch time. Compare it with measured ms per verify step. Tokens per step = 1 + mean accepted draft tokens per round.
+- **Decode floor per verify step**: for each GPU, the weight bytes on that device (from the dump and the --fit placement) plus KV read for the 10 QSA attention layers (only the indexer-selected positions) at the current depth plus GDN state read and write, divided by its bandwidth (5070 on CUDA1: 672 GB/s, 5070 Ti on CUDA0: 896 GB/s); count only the 8 active experts of 256 per token, and note that a verify batch touches more of them. The floor is the max over the GPUs, plus measured communication and launch time. Compare it with measured ms per verify step. Tokens per step = 1 + mean accepted draft tokens per round.
 - **Prefill ceiling**: about 2 x params x tokens FLOPs (plus attention), divided by the dense tensor throughput each GPU has for the instruction MMQ uses. Look that throughput up in NVIDIA's Blackwell RTX documentation and cite it. The gap per kernel class shows where compute is wasted.
 - **Speculation economics**: time per round = verify(k tokens) + k x draft step + host overhead (checkpoints, sampling, bookkeeping). From the profile and the decode suite (acceptance per task), work out how much each lever is worth: higher acceptance, cheaper verify, cheaper drafts, less overhead.
 - **Host and idle time**: GPU idle gaps per step on each device, sampling time over the full vocabulary, and checkpoint copies.
@@ -140,7 +140,7 @@ For the two or three biggest gaps, look for techniques that attack that exact bo
 - **llama.cpp forks**:
   - ik_llama.cpp: graph-split tensor parallelism, fused ops, FA and MMVQ changes that never went upstream
   - forks posted in llama.cpp Discussions "Show and tell" for Qwen3.x on NVIDIA multi-GPU, for example #30071
-  - `gh search repos "llama.cpp qwen3.8"` and `gh search code` for kernel names
+  - `gh search repos "llama.cpp qwen4"` and `gh search code` for kernel names
 - **Papers (arXiv, recent)**:
   - speculative decoding: tree and multi-draft verification, suffix-tree drafting for repetitive agent traffic, lossless acceptance improvements at temperature 1.0, drafting for linear-attention or hybrid models
   - persistent or "megakernel" decode to remove launch and sync overhead
@@ -168,9 +168,9 @@ Every idea must pass all of these, or be listed separately with the gate it fail
 - **Output**: either distribution-preserving at temperature 1.0 with probabilistic draft sampling (anything the target verifies), or numerically checked by KLD vs master. Reference: #28702 measured KLD 0.0098 against 0.0079 for `-sm layer` vs `-sm tensor` on master; aim for that class. Lossy ideas (KV eviction, sparsity, fewer bits) are opt-in only and also need a task-level check. Say so explicitly.
 - **Training**: ideas that need training (EAGLE-style heads, new draft models, fine-tuned MTP) go in a separate list with the training cost. The user decides.
 - **Recurrent state**: deeper drafts, tree drafts or several branches need more GDN rollback snapshots or branched recurrent state per slot. Each snapshot costs VRAM on the 12 GB card, which is why #27210 was rejected. Compute the cost.
-- **VRAM**: quantify every new buffer per device under the 15/13 split.
+- **VRAM**: quantify every new buffer per device under the --fit placement.
 - **Fork policy**: small, additive, gated (env var, flag, type, arch), one commit or a short series, and it must survive monthly upstream merges. A design that rewrites shared hot code is a red flag. Propose the smallest prototype that tests the idea.
-- **Measurable**: with `bench_qwen38.py` suites or `test-backend-ops perf`. If not, the proposal says how to measure.
+- **Measurable**: with `bench_qwen4.py` suites or `test-backend-ops perf`. If not, the proposal says how to measure.
 
 ## 5. Estimate and rank
 

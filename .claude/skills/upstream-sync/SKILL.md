@@ -135,17 +135,17 @@ cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=
 cmake --build build -j
 
 # 3. correctness of the CUDA ops our patches touch (all lines must say OK)
-build/bin/test-backend-ops -b CUDA0 -j 8 -o MUL_MAT,MUL_MAT_VEC_FUSION,GATED_DELTA_NET,SSM_CONV
+build/bin/test-backend-ops -b CUDA0 -j 8 -o MUL_MAT,MUL_MAT_ID,MUL_MAT_VEC_FUSION,GATED_DELTA_NET,SSM_CONV,FLASH_ATTN_EXT,GET_ROWS
 
 # 4. A/B benchmark (results land in bench-results/<label>)
-python3 scripts/fork/bench_qwen38.py run --bin build-master/bin --label master --model "$M" --probabilistic
-python3 scripts/fork/bench_qwen38.py run --bin build/bin --label sync-<date> --model "$M" --probabilistic
-python3 scripts/fork/bench_qwen38.py compare bench-results/master bench-results/sync-<date>
+python3 scripts/fork/bench_qwen4.py run --bin build-master/bin --label master --model "$M" --probabilistic
+python3 scripts/fork/bench_qwen4.py run --bin build/bin --label sync-<date> --model "$M" --probabilistic
+python3 scripts/fork/bench_qwen4.py compare bench-results/master bench-results/sync-<date>
 
 # 5. smoke test: server with MTP + ngram-mod, then two requests from a second terminal
 GGML_CUDA_P2P=1 CUDA_VISIBLE_DEVICES=0,1 build/bin/llama-server -m "$M" --port 8080 \
-  --split-mode tensor --tensor-split 15,13 --main-gpu 1 --n-gpu-layers 999 \
-  -c 180000 --cache-type-k q8_0 --cache-type-v q4_0 --flash-attn on --jinja \
+  --split-mode layer --main-gpu 0 -c 65536 -np 1 --kv-unified \
+  --cache-type-k q5_1 --cache-type-v q4_0 -ctkd q5_1 -ctvd q4_0 --flash-attn on --jinja \
   --spec-type draft-mtp,ngram-mod --spec-draft-n-max 3 --spec-draft-sampling probabilistic \
   --spec-ngram-mod-n-max 64 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-match 24
 for i in 1 2; do
