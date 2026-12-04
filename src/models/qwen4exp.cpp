@@ -187,7 +187,7 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
     // local: embedded MTP with a trimmed head (scripts/fork/mtp-d2t.py) - the target keeps the full output head, only nextn.shared_head_head has the d2t rows
     int64_t n_vocab_mtp = n_vocab;
     const ggml_tensor * d2t_meta = ml.get_tensor_meta("d2t");
-    if (ml.load_mtp && !mtp_only && d2t_meta) {
+    if (!mtp_only && d2t_meta) {
         n_vocab_mtp = d2t_meta->ne[0];
         d2t = create_tensor(tn(LLM_TENSOR_D2T), { n_vocab_mtp }, mtp_flags);
         if (d2t) {
