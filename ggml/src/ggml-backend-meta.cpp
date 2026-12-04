@@ -412,10 +412,30 @@ struct ggml_backend_meta_simple_tensor_container {
     // graph that is reused without a rebuild does not exhaust ctxs
     std::map<std::string, std::vector<ggml_tensor *>> view_slices;
 
+    // full contexts of a compute container: ctxs[j] is replaced by a new one instead of aborting, because the
+    // views made between rebuilds are not bounded (a reused graph never frees them)
+    std::vector<ggml_context_ptr> ctxs_full;
+
+    ggml_context * get_ctx(size_t j) {
+        ggml_context * ctx = ctxs[j].get();
+        if (ggml_used_mem(ctx) + ggml_tensor_overhead() > ggml_get_mem_size(ctx)) {
+            const ggml_init_params params = {
+                /*.mem_size   =*/ ggml_get_mem_size(ctx),
+                /*.mem_buffer =*/ nullptr,
+                /*.no_alloc   =*/ true,
+            };
+            ctxs_full.push_back(std::move(ctxs[j]));
+            ctxs[j].reset(ggml_init(params));
+            ctx = ctxs[j].get();
+        }
+        return ctx;
+    }
+
     void clear() {
         for (ggml_context_ptr & ctx : ctxs) {
             ggml_reset(ctx.get());
         }
+        ctxs_full.clear();
         simple_tensors.clear();
         view_slices.clear();
     }
@@ -1333,7 +1353,8 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
     std::vector<ggml_tensor *> simple_tensors;
     simple_tensors.reserve(n_simple_bufs);
     for (size_t j = 0; j < n_simple_bufs; j++) {
-        ggml_context          * simple_ctx = stc.ctxs[j].get();
+        // the static container is sized exactly and its ctxs are walked to allocate the tensors, so it never grows
+        ggml_context          * simple_ctx = &stc == &buf_ctx->stc_static ? stc.ctxs[j].get() : stc.get_ctx(j);
         ggml_backend_buffer_t   simple_buf = buf_ctx->bufs[j].get();
 
         if (split_dim >= 0 && split_dim < GGML_MAX_DIMS) {
