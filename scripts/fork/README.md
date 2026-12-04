@@ -58,10 +58,10 @@ JSON summaries go to stdout, without response text. Exit codes: 0 = no failure s
 
 ## Pending CUDA adoption checks
 
-The checkpoint change from ggml-org/llama.cpp#29509 and graph recapture change from ggml-org/llama.cpp#29768 need target-GPU A/B before retention. Build the unchanged baseline and candidate separately with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0`; use the same model, mmproj, ngram table and environment.
+The checkpoint change from ggml-org/llama.cpp#29509 and graph recapture change from ggml-org/llama.cpp#29768 need target-GPU A/B before retention. Build the unchanged baseline and candidate separately with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16"`; use the same model, mmproj, ngram table and environment.
 
 ```sh
-cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 python3 scripts/fork/bench_qwen4.py run --bin <baseline-build/bin> --label scout-base --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache
 python3 scripts/fork/bench_qwen4.py run --bin build/bin --label scout-candidate --model <model.gguf> --mmproj <mmproj.gguf> --production --ngram-table <table.bin> --suite micro,decode,parallel,cache

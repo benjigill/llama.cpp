@@ -241,16 +241,16 @@ Hand the user the commands for the Linux box, fully written out:
 pkill -f llama-server
 
 # 1. baseline: build origin/master into build-master/ (same checkout, no worktree)
-#    FA_QUANTS=q5_1-q4_0 matches our KV types; a default build converts K/V to f16 for FA decode
+#    FA_QUANTS adds q5_1-q4_0 (our KV types) and keeps the defaults; a missing pair converts K/V to f16 for FA decode
 git status --short --untracked-files=no   # must be empty before switching branches
 git fetch origin
 git switch --detach origin/master
-cmake -B build-master -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build-master -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-master -j
 
 # 2. candidate into build/ (from here on, do not rebuild build-master: it would compile the branch)
 git switch feat/<short-name> && git pull --ff-only
-cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS=q5_1-q4_0 -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_QUANTS="q5_1-q4_0;q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
 # 3. correctness of the touched ops on both GPUs (every line must say OK)
