@@ -1,6 +1,6 @@
 # upstream-scout triage state (see SKILL.md). One row per upstream PR, issue or discussion triaged.
 # verdict: carried | adopt | test | watch | skip ; head: PR head sha when triaged, '-' for issues and discussions
-# last-scan: 2026-10-19 ff5a23376
+# last-scan: 2026-12-06 0c602eb62
 number	kind	verdict	head	date	note
 9648	pr	skip	c9ae1916ec19	2026-10-12	old tensor-parallel draft
 10510	pr	skip	b83cae088c2e	2026-10-12	infill mode, 2024 draft
@@ -59,11 +59,12 @@ number	kind	verdict	head	date	note
 25219	disc	skip	-	2026-10-12	draft filter RFC
 25232	pr	skip	c1513652e882	2026-10-12	error message only
 25271	pr	skip	ff9e7673cfa9	2026-10-12	device reset for sleep
+25294	pr	skip	1248fd8fa8cf	2026-12-06	SSD streaming of routed experts; model fits in VRAM
 25334	pr	skip	e4ee2d21a8ce	2026-10-12	Ollama GGUF loading
 25357	disc	skip	-	2026-10-12	8GB Gemma MTP head quant sweep
 25479	pr	skip	daec666d1416	2026-10-12	Pascal DP4A
 25489	issue	skip	-	2026-10-12	Windows MoE MTP perf drop, no bisect
-25592	pr	carried	e75a77ab6ce8	2026-10-12	hybrid/recurrent checkpoint handling
+25592	pr	carried	0ea1cf4536ea	2026-12-06	hybrid/recurrent checkpoint handling
 25688	pr	skip	69393170e110	2026-10-12	meta device names
 25718	disc	skip	-	2026-10-12	TCP drafting
 25726	pr	skip	99d24533c735	2026-10-12	adaptive draft length; deeper drafts cost VRAM snapshots (see #27210)
@@ -126,6 +127,8 @@ number	kind	verdict	head	date	note
 27833	issue	skip	-	2026-10-12	DFlash
 27836	pr	skip	1d8de7c1b0c7	2026-10-12	qwen4exp only
 27858	pr	skip	3286b033c5dc	2026-10-12	DFlash2
+27861	pr	skip	bccbacdb8945	2026-12-06	GPU LRU cache for host experts; experts fit on GPU
+27864	disc	skip	-	2026-12-06	Metal PLE SSD branch; PLE already lazy-mmapped
 27866	pr	skip	8492c2ecd9ae	2026-10-12	ngram-cache begin(); we use ngram-mod
 27897	pr	skip	02e27633dcdd	2026-10-12	draft-mtp + external -md draft; we do not use -md
 27910	issue	skip	-	2026-10-12	5090 GSP reset, driver
@@ -161,6 +164,7 @@ number	kind	verdict	head	date	note
 28584	disc	skip	-	2026-10-12	MoE
 28588	disc	skip	-	2026-10-12	Flash-Next
 28671	pr	skip	ff2b436762b3	2026-10-12	TOP_K CUB fallback; CCCL >= 3.2 uses DeviceTopK
+28699	pr	skip	141f3f5646aa	2026-12-06	superseded by #29751/#32519 incremental k-pool cache on master
 28702	pr	skip	7ecad64a5282	2026-10-28	closed upstream 2026-10-27, replaced by merged #29948; dropped in the 2026-10-28 sync
 28766	disc	skip	-	2026-10-12	DeepSeek
 28790	issue	skip	-	2026-10-12	Windows build
@@ -171,18 +175,21 @@ number	kind	verdict	head	date	note
 28894	disc	skip	-	2026-10-12	KVMem fork, KV offload window
 28949	pr	skip	1454177f33f8	2026-10-12	embeddings mode
 28967	pr	skip	a50c8f789191	2026-10-12	NCCL multi-node
-28992	pr	carried	94bc965b57b7	2026-10-12	server prompt cache lookups
+28992	pr	skip	22425c5105e0	2026-12-06	merged upstream 2026-11-24; our copy dropped (2796d123b)
 29025	pr	skip	5ab8c592346d	2026-10-12	MMVQ partial block clamp; our rows are 256-aligned
 29121	pr	skip	cbea4a40a810	2026-10-12	CPU GDN in place
 29143	pr	adopt	65487104bcd9	2026-10-13	d2t update committed as 91462c21d: load_mtp sidecar gates and dflash scatter asserts; local embedded trim preserved, target model checks pending
 29145	issue	skip	-	2026-10-12	covered by carried #29143
+29166	pr	skip	3a20e537b079	2026-12-06	needs >1 seq in one unified stream; we run -np 1
 29172	issue	skip	-	2026-10-19	single 16GB card Windows deep-context collapse; consistent with sysmem spill (#30276) plus FA conversion (#29935)
 29174	issue	skip	-	2026-10-12	Flash-Next
 29181	pr	skip	4ffcbaf2aea6	2026-10-12	MoE top-k fusion
 29187	pr	watch	e75c82b7750c	2026-10-12	fused GDN alpha/beta; maintainer hold for generic auto-fusion; only BF16/F16/F32/Q8_0 weights
+29191	pr	skip	cd252aa7e0e0	2026-12-06	vulkan/hip expert streaming
 29208	pr	skip	5776c325760e	2026-10-12	no effect with -c 262144; shrinks draft KV below target in other cases
 29247	pr	skip	74196df222e7	2026-10-12	RFC fusions
 29253	disc	skip	-	2026-10-12	RPC
+29286	pr	skip	13baab725f22	2026-12-06	loader sanity checks, no perf; arrives via sync
 29324	issue	skip	-	2026-10-19	--cache-ram -1 only; we set 80000
 29353	pr	skip	dde6a4d93256	2026-10-19	merged 2026-10-14 (62df1815b); per-device H_k == 16 gate unchanged, never runs under -sm tensor; our chunked dispatch runs first
 29355	pr	skip	857769741daf	2026-10-12	ROCm/RPC draft tuning, single slot
@@ -198,6 +205,8 @@ number	kind	verdict	head	date	note
 29930	disc	skip	-	2026-10-12	Flash-Next
 29935	issue	watch	-	2026-10-19	seed: quantized KV + Q->ne[1] > 2 (our MTP verify, up to 8 under kvu) takes MMA with whole-cache f16 conversion per FA call; fix path #30202 (same-type K/V only)
 29948	pr	adopt	b6e0f03348b5	2026-10-28	merged upstream 2026-10-25, adopted in the 2026-10-28 sync in place of #28702; meta alloc dep ba4741198 kept (meta part only); target A/B pending on PR #27
+29963	pr	skip	5547b255c2a5	2026-12-06	host-RAM expert pipeline parallel; experts all on GPU
+30005	issue	skip	-	2026-12-06	indexer cache mirrored per device only under -sm tensor; we use -sm layer
 30012	pr	skip	d1dd8e8f86e4	2026-10-19	sleep race; only with --sleep-idle-seconds
 30059	pr	skip	03550d187baf	2026-10-12	MoE expert cache
 30071	disc	skip	-	2026-10-12	Flash-Next
@@ -210,9 +219,11 @@ number	kind	verdict	head	date	note
 30196	pr	watch	77c1d264bf76	2026-10-19	one sync for verify outputs; +8.7% on DFlash only; applies clean; revisit after review or if a profile shows verify host syncs
 30201	pr	skip	da7af57bc231	2026-10-12	checkpoint after last media
 30202	pr	watch	b9e92c439ead	2026-10-12	FA MMA with on-the-fly q4_0/q8_0 KV for 1-8 tokens; requires K and V of the same type, ours are q8_0/q4_0
+30205	pr	skip	8f7f1ae0541d	2026-12-06	per-device moe-cache-mib; MoE cache unused
 30206	pr	skip	82d7f483fa90	2026-10-19	YaRN truncate=false: gpt-oss/plamo only
 30220	pr	skip	73647e8ade6f	2026-10-12	DFlash + mtmd
 30252	issue	skip	-	2026-10-19	interleaved-cell save stall; fix is #30694 (test)
+30260	pr	skip	1e29ebb6f358	2026-12-06	required-F32 MUL_MAT_ID; qwen4exp sets no F32 precision on experts
 30276	issue	watch	-	2026-10-19	RISK for larger -c: decode collapses 5-10x when buffers silently spill to sysmem; production sets GGML_CUDA_ENABLE_UNIFIED_MEMORY=1, which turns OOM into spill
 30277	pr	skip	928ae7779305	2026-10-12	KDA tensor split
 30278	pr	skip	45208c2ef519	2026-10-12	TQ2_0
@@ -240,13 +251,87 @@ number	kind	verdict	head	date	note
 30541	pr	skip	0e3dbf0f23cf	2026-10-19	on-device state copy of quantized KV; our spec ckpts are PARTIAL_ONLY (no attn KV after #30514), recurrent state F32
 30553	pr	skip	5a32fef3edd4	2026-10-19	Stream-K cap only when nwork < nsm; ne00 >= 5120 keeps nwork above 70
 30573	pr	skip	9ece86a6c728	2026-10-28	merged upstream (99db719bd), dropped our copy in the 2026-10-28 sync
+30592	pr	watch	98fd535f1047	2026-12-06	qwen4exp nextn/MTP kpool fixes, draft since Oct; our MTP runs fine; revisit on crash or merge
 30594	pr	skip	f6dea514f021	2026-10-19	MoE expert cache; dense 27B
 30662	pr	skip	0051ee070254	2026-10-19	1-line graph eviction guard; minor, arrives with sync
 30663	pr	skip	14626b5f59bd	2026-10-19	DFlash2 sampling
 30683	pr	skip	aea631747092	2026-10-19	reuse checkpoint at same position; carried #25592 already reuses the equivalent back() checkpoint
 30694	pr	carried	a393c51052cd	2026-10-19	merge small KV range reads on host save; committed 7b0bcc943; cache/parallel A/B pending
+30696	issue	skip	-	2026-12-06	draft-only MTP export segfault; we use embedded MTP
 30745	pr	watch	53a55e321af5	2026-10-19	checkpoint at last-user-end supersedes older ones; conflicts with #25592 + local periodic checkpoints; saves <= ~n_ubatch replay per turn
 30770	pr	skip	906c79aa26bd	2026-10-19	MTP prune tooling for other models, +2256 lines
 30776	pr	skip	0c43b69ce131	2026-10-19	draft threadpool only matters without OpenMP / strict CPU; draft runs on GPU
 30779	pr	skip	0d021ef967a1	2026-10-19	parent/child slots (n > 1); not used
 30782	issue	skip	-	2026-10-19	SYCL MTP regression
+30788	pr	skip	66ca59da8513	2026-12-06	NVFP4-only MMVQ lane packing; no NVFP4 weights
+30792	pr	skip	fbb6a26b0a0a	2026-12-06	q8_0 K/V tile kernel, ROCm-tested; our KV q5_1/q4_0
+30797	pr	watch	682b8e4c890d	2026-12-06	Q4_K/Q5_K J128 min correction via MMA; dense only, not bit-exact, overlaps #30493; no sm_120 numbers
+30815	pr	watch	d0090be0fcbe	2026-12-06	QSA prefill chunking prototype; numeric change, large ub only
+30970	pr	skip	61e6777d9d1d	2026-12-06	slot prefix sharing; -np 1
+30971	pr	skip	f8c7d3092252	2026-12-06	adaptive MoE offload draft; experts fit on GPU
+31031	pr	watch	3513932299bb	2026-12-06	static draft vocab list (1/2); overlaps our d2t trim
+31037	pr	watch	8667b629eda2	2026-12-06	MTP trimmed head; overlaps our carried d2t trim
+31139	pr	skip	9f3968b66b59	2026-12-06	MoE cache max alloc split; expert cache unused
+31278	pr	watch	eb5e2171681a	2026-12-06	fit excludes unloaded MTP layers; revisit if --fit placement looks off
+31302	issue	watch	-	2026-12-06	draft graph realloc after mmproj image request; fix #31415 is qwen35-only
+31333	pr	skip	bcc4b2258a15	2026-12-06	duplicate of #32159, stride-derived bound, stale
+31392	issue	watch	-	2026-12-06	claimed sched rebuild per request with draft-mtp; disputed
+31415	pr	skip	dc704b74a139	2026-12-06	qwen35 dense only
+31482	issue	skip	-	2026-12-06	Gemma 4 startup abort; our startup clean
+31532	pr	skip	f0e4bb624dfb	2026-12-06	Hexagon HTP fusion
+31643	pr	watch	f72ac069820f	2026-12-06	fit builds draft ctx against target; revisit with #33816 if fit margin tight
+31750	pr	skip	0cfbb4380769	2026-12-06	qwen35 family only; qwen4exp not touched
+31802	pr	watch	2cc5e25d31c4	2026-12-06	fused q8_0/q4_0/f8 KV dequant in MMA FA; draft; our K q5_1 not covered
+32044	pr	skip	57d4e0babbda	2026-12-06	embeddings-enabled path only
+32045	pr	skip	e09ff28267be	2026-12-06	DFlash only
+32139	issue	skip	-	2026-12-06	ub 32768 MUL_MAT_ID assert; we use ub 512
+32159	pr	watch	df69705c7e15	2026-12-06	MMVQ one-column MUL_MAT_ID OOB; unreachable on sm_120 (1 row/block for Q4_K/Q6_K, even rows); take via sync
+32181	issue	skip	-	2026-12-06	fixed by #32519, in master
+32283	issue	skip	-	2026-12-06	CUDA+Vulkan build
+32337	pr	skip	5d2d11be7782	2026-12-06	ragged batching for multi-slot; -np 1
+32475	issue	skip	-	2026-12-06	needs -sm tensor plus draft-mtp; we use -sm layer
+32540	disc	skip	-	2026-12-06	10 GB GPU CPU-pinned drafter; not our VRAM regime
+32765	pr	skip	820b08052a2c	2026-12-06	rectangular GDN states only; qwen4exp S_k == S_v
+32921	pr	skip	f1527f711753	2026-12-06	GB10 sm_121a only
+32935	issue	skip	-	2026-12-06	Turing Xid with q8_0 KV; hardware/driver
+33007	pr	skip	6d340d138d54	2026-12-06	TOP_K_ROWS new op, draft, stacked on #32520; maintainer: gain too small for a new op
+33011	pr	watch	53d47f071dd0	2026-12-06	top-k MoE fusion op list reuse; draft, stacked on #32943
+33024	pr	skip	3b6b9b538a11	2026-12-06	BF16 matmul result opt-in; no caller in our path
+33229	disc	watch	-	2026-12-06	seed: multi-bucket CUDA graphs b=1..8 for MTP verify
+33283	pr	skip	c640b83a6f11	2026-12-06	per-device moe-cache split; MoE cache unused
+33329	pr	skip	9d71b6f4ef00	2026-12-06	shared expert detection for host expert copy; experts on GPU
+33351	pr	test	66a41863861a	2026-12-06	force_tiling for NVIDIA MoE MMQ; 1 line; stream-k already skips fixup at our tile counts, expect 0-1.5%
+33352	pr	watch	11f44aa59fc4	2026-12-06	ngram-suffix drafter; compare with our ngram-mod table before testing
+33381	pr	skip	2c393962bb7c	2026-12-06	BF16 residual fusion, stacked on #33024; our residual is F32
+33473	pr	skip	6cc93ee1a38a	2026-12-06	MoE cache uses prefill scratch; expert cache unused
+33479	pr	skip	64832bc1bfee	2026-12-06	MoE cache under -sm tensor
+33527	pr	skip	0f21ee1179ef	2026-12-06	rpc-server expert cache
+33582	pr	skip	9a6760ae0234	2026-12-06	RDNA MMVQ path
+33586	pr	watch	6f913f1bb076	2026-12-06	verify drafts on backend with backend sampling; touches our mirrored d2t sampling
+33612	pr	skip	58e9c18a6967	2026-12-06	Windows-only host expert pinning
+33673	issue	watch	-	2026-12-06	RISK: illegal access with draft-mtp depth>=2 on qwen4exp (we use 3); no fix PR
+33682	pr	test	f61908cefa2d	2026-12-06	QSA sparse FA decode, q8_0 KV only; try KV q8_0/q8_0 first, then port row dequant to q5_1/q4_0
+33687	issue	skip	-	2026-12-06	CUDA 13.1 mmq invalid argument on sm_86/89; sm_120 fine
+33695	pr	skip	8e86d543c8aa	2026-12-06	DFlash2 for qwen4, we use MTP
+33738	pr	skip	9c1cc726810a	2026-12-06	busy-slot draft pause; -np 1
+33749	pr	watch	8158f94538d6	2026-12-06	GDN MMA K>1 snapshot bug; unreachable for qwen4exp (rs_replay K==1, chunked first); take via sync
+33751	issue	watch	-	2026-12-06	RISK: greedy output depends on ub/checkpoint split; no fix PR
+33767	pr	test	9ce1bc93f079	2026-12-06	MTP draft ctx without pipeline parallelism; ~-170 MiB on MTP device, speed unknown
+33774	pr	skip	90f33ab43082	2026-12-06	sparse KV host offload; KV fits in VRAM
+33776	issue	watch	-	2026-12-06	request for sparse FA with quantized KV (our case); revisit if a q4_0/q5_1 row-converter PR appears
+33789	issue	skip	-	2026-12-06	Windows CUDA 12.4 Q3 crash; unconfirmed
+33816	pr	watch	92de874d0d54	2026-12-06	fit counts MTP hidden-state buffer; take with #33767 if fit margin < ~300 MiB
+33819	pr	watch	3c08b82d55e3	2026-12-06	TOP_K iota/bitonic fast path; gains only at n_pool<=1024 (short ctx), ~0 at our depths; take via sync
+33826	issue	skip	-	2026-12-06	NVFP4 KV request, no PR; KV is q5_1/q4_0
+33832	disc	watch	-	2026-12-06	seed: MTP depth 1 beat depth 3 on Metal; A/B --spec-draft-n-max 1 vs 3
+33849	pr	skip	e4908ff3ac51	2026-12-06	convert-only ModelOpt PLE table; we use existing GGUF
+33853	pr	skip	31f328d4f7e2	2026-12-06	fused QKV GGUF only; our UD GGUF unfused; recheck if a fused GGUF appears
+33868	pr	test	234dc7678519	2026-12-06	GDN conv state + prologue fusion; fires on qwen4exp decode/MTP verify; est +2-5%; conflicts with chunked GDN patches
+33871	issue	watch	-	2026-12-06	RISK: illegal access ~20k prefill with -fa on, qwen4exp; no fix PR
+33873	pr	watch	eae319b8fc26	2026-12-06	QSA indexer bypass only while ctx <= ~top_k; draft; ~0 for our long contexts
+33879	pr	skip	7e855138bdc6	2026-12-06	DFlash only
+33885	pr	watch	544c453103ba	2026-12-06	PLE history across M-RoPE ubatches; only image prompts split by -ub
+33899	disc	skip	-	2026-12-06	Volta field report, no patch
+33910	disc	watch	-	2026-12-06	seed: separate -md MTP GGUF drafted ~30% faster than built-in head (Pascal, --cpu-moe)
+33912	pr	skip	bbf5d0c8851b	2026-12-06	FP8 KV; we use q5_1/q4_0 KV
+33913	pr	watch	9fc05b6657ae	2026-12-06	F8_E4M3 lightning indexer K; only if indexer cache is F8
