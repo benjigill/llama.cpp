@@ -15591,6 +15591,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 8, 1}, 4096, 4, true, false, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,  512));
 
+    // local: sparse mask hint with a quantized K/V (row converters for q8_0 and q4_0)
+    for (auto [type_K, type_V] : std::vector<std::pair<ggml_type, ggml_type>>{{GGML_TYPE_Q8_0, GGML_TYPE_Q8_0}, {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}}) {
+        for (int hs : {512, 256, 128}) {
+            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 1, { 8, 1}, 4096, 1, true, false, 0, 0, GGML_PREC_F32, type_K, type_V, {0, 1, 2, 3}, true, false,  512));
+            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 1, { 8, 2}, 4096, 3, true, false, 0, 0, GGML_PREC_F32, type_K, type_V, {0, 1, 2, 3}, true, false,  768));
+        }
+        test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, { 8, 1}, 4096, 1, true, false, 0, 0, GGML_PREC_F32, type_K, type_V, {0, 1, 2, 3}, true, false, 2304));
+    }
+
     // flash attention over a list of K/V rows per slice (unified KV cache)
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 4, 1, 1000, 257, 3, 2, GGML_TYPE_F16, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(64, 2, 1, 1000, 257, 256, 2, GGML_TYPE_F16, true));
