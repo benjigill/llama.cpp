@@ -316,7 +316,7 @@ number	kind	verdict	head	date	note
 33738	pr	skip	9c1cc726810a	2026-12-06	busy-slot draft pause; -np 1
 33749	pr	watch	8158f94538d6	2026-12-06	GDN MMA K>1 snapshot bug; unreachable for qwen4exp (rs_replay K==1, chunked first); take via sync
 33751	issue	watch	-	2026-12-06	RISK: greedy output depends on ub/checkpoint split; no fix PR
-33767	pr	test	9ce1bc93f079	2026-12-06	MTP draft ctx without pipeline parallelism; ~-170 MiB on MTP device, speed unknown
+33767	pr	skip	9ce1bc93f079	2026-12-06	no effect with --fit spilling experts (fit overrides disable PP); SCHED_MAX_COPIES=2
 33774	pr	skip	90f33ab43082	2026-12-06	sparse KV host offload; KV fits in VRAM
 33776	issue	watch	-	2026-12-06	request for sparse FA with quantized KV (our case); revisit if a q4_0/q5_1 row-converter PR appears
 33789	issue	skip	-	2026-12-06	Windows CUDA 12.4 Q3 crash; unconfirmed
