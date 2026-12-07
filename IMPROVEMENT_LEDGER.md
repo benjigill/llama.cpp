@@ -125,6 +125,43 @@ Status: `todo`, `in progress`, `done` (link the commit), `deferred` (say what is
 - Local checks: `test-meta-fa-alloc` (new, CPU devices wrapped with a buffer type that reserves the CUDA copies): per-device size with an uneven 1/3 head split, q8_0 K and q4_0 V, unchanged after allocation, opt-out, mirrored K/V, FA output identical to one device. `test-backend-sampler-tensor`, `test-alloc`, `test-llama-context` pass. Probe cost 2.7 us per FA node and call on CPU.
 - To measure: startup `compute buffer size` lines per CUDA device for target and draft, with and without `GGML_META_FA_SCRATCH_FULL=1`; then `micro,decode,parallel,long-context` to confirm no speed change; run once under `compute-sanitizer --tool memcheck` on a short prompt (an under-sized reservation shows up as an out-of-bounds write). Then spend the freed memory on `-c` / `--kv-unified-per-slot`.
 
+### 19. -sm layer vs -sm tensor for qwen4exp (local) - done, numbers to be recorded
+
+- Referenced from AGENTS.md (Fork Policy): on this box -sm layer beats -sm tensor for qwen4exp because the Gen4 x4 link makes per-layer cross-GPU reductions expensive. The A/B numbers were not recorded here; add them on the next rerun.
+
+### 20. QSA sparse FA decode for quantized KV (upstream #33682, issue #33776) - todo
+
+- Open upstream PR #33682: CUDA sparse FA decode for a q8_0 K/V cache (+32/-27, 2 files, merge clean, no fork overlap). In master the sparse decode gate is f16-only (`fattn.cu:795`, `!ggml_is_quantized(K) && !ggml_is_quantized(V)`), so our q5_1/q4_0 QSA layers decode dense through FA vec (and MTP verify with 3-4 tokens goes dense MMA). The PR enables sparse for q8_0 via a row dequant (`ggml_get_to_fp16_rows_cuda` returns nullptr for q5_1/q4_0, so it changes nothing for our current KV).
+- Upstream (RTX 5090 Laptop sm_120, Qwen4-35B-A3B IQ4_XS, one GPU, q8_0 KV): tg128 d16k 124.8 -> 142.4, d64k 92.3 -> 135.6, d128k 67.9 -> 121.9; RTX PRO 6000 108 -> 137 at 128k.
+- Issue #33776: with q4_0 KV, FA vec is 84% of decode cost growth with context (62.9 us/1K ctx/token).
+- Expected for us (estimate): +8-10% decode at 32k, +40-60% at 128k; MTP verify (4 tokens) only goes sparse past ~16k context (gate `K->ne[1] >= max(4096, 2*n_gather)`). Needs A/B.
+- Option A: KV q8_0/q8_0 + #33682 (no code): ~+0.6 GiB KV at c=150000 (assumes 2 KV heads x 256; double for 4) plus ~0.3 GB f16 scratch per GPU; check --fit placement. Better KV quality, no KLD needed.
+- Option B: add q5_1 and q4_0 row dequant kernels in `convert.cu` (~60-100 lines, q4_0 blocks are only 2-byte aligned), keeps VRAM; needs KLD (-ub 1 and -ub 4) and FLASH_ATTN_EXT cases with q5_1/q4_0.
+- Decision (2026-12-06): production KV moves to q8_0 K / q4_0 V. The PR's gate needs a row converter for both K and V, so this needs a local q4_0 row converter on top of #33682 (half of option B, no q5_1). `q8_0-q4_0` is not a default `GGML_CUDA_FA_QUANTS` pair: add it to every build, or FA decode converts the whole cache to f16.
+- A/B: `test-backend-ops -o FLASH_ATTN_EXT` on CUDA0/CUDA1; llama-bench tg128 at d0/16k/32k/64k/128k for master q5_1/q4_0 (current) vs branch q8_0/q4_0 vs branch q8_0/q8_0 (ceiling); server decode suite with MTP to see whether verify goes sparse; KV buffer size and --fit placement at -c 150000; KLD of q8_0/q4_0 vs q5_1/q4_0 (K precision changes).
+
+### 21. Fused GDN conv state and prologue chains (upstream #33868) - todo
+
+- Open upstream PR #33868 (+1043/-16, CHANGES_REQUESTED for a HIP compile error only). It fuses the GDN conv state and prologue chains. It matches by op pattern, so it fires on qwen4exp: conv chain (CONCAT + state store + SSM_CONV + SILU, d_conv 4, up to 32 tokens) and the prologue (q/k RMS_NORM + SCALE, softplus gate, beta sigmoid) folded into the gated_delta_net kernel (S_v 128). Confirm ssm_d_state == 128 and ssm_d_conv == 4 in the startup log.
+- Our shapes: decode and MTP verify get both fusions; ngram verify of 33-65 tokens gets the prologue only; chunked prefill (n_tokens >= 128) untouched. Under rs_replay qwen4exp has K == 1, so the prologue's K > 1 rejection does not apply.
+- Upstream (RTX PRO 6000 Blackwell, Qwen Q4_K_M): tg128 204.5 -> 211.4 (+3.3%), MTP ~+4%, 210 fewer kernels per token. Our estimate +2-5% (0.4-0.6 ms per step), unproven.
+- Carry cost medium: conflicts in `gated_delta_net.cu/.cuh` with #26001, local snapshots/replay, #22587 and #29187; the prologue branch must sit after our chunked and replay-scratch dispatch. `fusion.cu`, `ssm-conv.cu` and test-backend-ops merge clean. With #29187 enabled (default off) the prologue will not match.
+- Checks: test-backend-ops SSM_CONV_STATE, GDN_PROLOGUE, GATED_DELTA_NET, GATED_DELTA_NET_CACHE_FUSION, SSM_CONV on CUDA0 and CUDA1; KLD vs master under -sm layer (our replay and chunked-after-replay paths are not in upstream's matrix); suites micro,decode,parallel plus --greedy-check.
+
+### 22. MTP draft context without pipeline parallelism (upstream #33767) - todo
+
+- 2-line gate in `llama-context.cpp` (adds ctx_type != MTP to the PP condition at :562-568). Our target and the MTP ctx both pass the PP gate today (2 GPUs, -sm layer, offload all, no tensor overrides) unless --fit adds overrides. Upstream (2x RTX 5060 Ti, -sm layer): MTP compute buffer 467 -> 295 MiB (-170 MiB) on the MTP device; their pp +38% at 24K is from noisy baselines, do not assume.
+- Pairs with #33816 (watch): its fit change counts the MTP hidden-state device buffer (+61/-14, `common/fit.cpp`). Carry it together with #33767 if our fit margin is under ~300 MiB. Revisit #33816 at first-prompt OOM or when it merges.
+- Merge-tree clean; shares `llama-context.cpp` with #26827, d2t and mirrored-d2t patches; no review yet.
+- A/B: confirm "pipeline parallelism enabled" only for the target ctx and n_copies drop in sched_reserve log; nvidia-smi after a 100k prompt (expect ~-170 MiB); suites decode,parallel 5 repeats alternating; temp-0 draft accepted counts identical; test-llama-context.
+
+### 23. force_tiling for NVIDIA MoE MMQ (upstream #33351) - todo
+
+- Low priority. 1-line change: force_tiling for NVIDIA MUL_MAT_ID MMQ (mmq.cuh:1563, merge clean, different hunk from #30493).
+- At ub 512 our ntiles_dst ~1000 >> 2*nsm so the gate always fires, but stock stream-k already skips fixup at >= 90% tile efficiency, so expect 0-1.5% pp.
+- Upstream: Thor (20 SMs) pp512 +1.5% on a Q4_K_M 35B-A3B.
+- A/B: test-backend-ops MUL_MAT_ID + perf; suites micro,batched, 3+ repeats alternating; ignore < 2%.
+
 ## Considered, not now
 
 - #29208 clamp the draft context to n_ctx_train with --kv-unified - dropped: no effect with our `-c 262144` (n_ctx_seq == n_ctx_train already), and it shrinks the draft KV below the target's in two cases: non-unified `-np N` (draft gets n_ctx/N split N ways) and unified pools above n_ctx_train (slots together can outgrow the clamped draft pool).
@@ -146,6 +183,31 @@ Status: `todo`, `in progress`, `done` (link the commit), `deferred` (say what is
 - #27248 q5 K cache - dropped: keep q8_0 K. Closed upstream 2026-10-06.
 - #27210 adaptive MTP draft depth - wants `--spec-draft-n-max 12`, i.e. 13 recurrent snapshots per slot in VRAM; at temp 1.0 deep drafts rarely pay off and ngram-mod covers long bursts.
 - #24785 recurrent shrink/expand for the prompt cache - overlaps with #25592, which we carry.
+- #30592 qwen4exp nextn/MTP kpool fixes (draft since Oct) - our MTP runs; revisit on a kpool set_input crash or merge.
+- #30815 QSA prefill chunking prototype - numeric change, large ub only; revisit if merged with KLD.
+- #33885 PLE history across M-RoPE ubatches - only image prompts split by -ub; revisit if image requests misbehave.
+- #33913 F8_E4M3 lightning indexer K - only if our indexer cache becomes F8; revisit then.
+- #31037 / #31031 MTP trimmed head / static draft vocab - overlap our carried d2t trim; revisit when one merges (then drop or rebase our trim).
+- #31643 / #31278 / #33816 --fit and the MTP draft context - revisit if --fit placement or first-prompt OOM looks off.
+- #33352 ngram-suffix drafter - compare with our ngram-mod table before testing; revisit when we test it.
+- #33586 verify drafts on the backend with backend sampling - touches our mirrored d2t sampling; revisit when it merges.
+- #33011 top-k MoE fusion op list reuse (draft, stacked on #32943) - revisit when it merges.
+- #31802 fused q8_0/q4_0/f8 KV dequant in MMA FA (draft) - our K q5_1 is not covered; revisit when it accepts q5_1 or merges.
+- #30797 FP16 MMA for the Q4_K/Q5_K J128 min correction - dense matmuls only (our MoE tiles are narrow), not bit-exact (needs KLD), overlaps #30493 files, 4090 numbers only; revisit on maintainer approval, sm_120 numbers, or a profile with dense Q4_K MMQ > ~15% of the step.
+- #33749 skip GDN MMA prefill when keep_rs - not reachable for us (qwen4exp uses rs_replay with K == 1; our chunked kernel dispatches first); revisit when it merges (arrives with the sync) or n_rs_seq > 0 on an arch outside the rs_replay list.
+- #33819 CUDA TOP_K fast paths - hits the QSA select only at short context (small n_pool) and on 1-row steps; est. ~0.5-1.5% at short context, ~0 at our usual depths; revisit when it merges (arrives with the sync) or a profile shows TOP_K is a visible share.
+- #33873 QSA lightning indexer bypass at short context (draft) - headline +26% is CPU (no fused TOP_K_MASK); our contexts are well past top_k, so gain ~0; revisit when undrafted and a short-context share appears in our workload.
+- #33776 QSA decode with q4_0 KV (issue, exactly our case) - watch; revisit when a PR adds q4_0/q5_1 row converters or vec-over-rows on CUDA.
+- #32159 / #31333 MMVQ one-column MUL_MAT_ID store past the expert rows - unreachable on sm_120 (1 row per block, our expert rows are even); prefer #32159 when it merges (arrives with a sync); revisit if we add Turing/Orin/GB10 devices or an odd-row model.
+- #33007 TOP_K_ROWS op - dropped: new op on a draft stacked on #32520, +6.7% at 131k on another model; maintainer says the gain is too small for a new op.
+- #28699 k-pool change - dropped: superseded by the incremental k-pool cache in master (#29751, #32519).
+- Risk: #33673 illegal memory access with draft-mtp depth >= 2 on qwen4exp (one report 7/29 crashes at -np 1 depth 3; depth 1 clean); no fix yet; if it shows up in production logs, drop to --spec-draft-n-max 1 meanwhile; revisit when a fix PR lands or it appears in our logs.
+- Risk: #33871 illegal memory access around 18-20k prefill with -fa on; no fix yet; revisit when a fix PR lands or it appears in our logs.
+- Risk: #33751 greedy output depends on the prompt batch/checkpoint split; no fix yet; revisit when a fix PR lands.
+- Seed: #33229 multi-bucket CUDA graphs (b=1..8) for MTP verify; revisit when a perf-research pass runs.
+- Seed: #33910 separate -md MTP GGUF drafting ~30% faster than the built-in head (Pascal, --cpu-moe); revisit when a perf-research pass runs.
+- Seed: #33832 MTP depth 1 beat depth 3 on Metal - A/B `--spec-draft-n-max 1` vs 3 here; revisit when that A/B runs.
+- Option: GGML_CUDA_GRAPH_CHUNK_SIZE (#30804, default 512 nodes per CUDA graph chunk, 0 = whole graph): already on; optional A/B of 0/256/512 with suites micro,decode; revisit when a perf-research pass runs.
 
 ## Implemented
 
@@ -172,6 +234,7 @@ Status: `todo`, `in progress`, `done` (link the commit), `deferred` (say what is
   | greedy edit / write / prose | 73.45 / 68.68 / 62.32 | 74.76 / 69.97 / 63.39 | 0.44 / 0.38 / 0.31 | 0.43 / 0.37 / 0.31 |
   | probabilistic edit / write / prose | 84.82 / 76.04 / 75.71 | 87.05 / 82.53 / 79.33 | 0.56 / 0.45 / 0.46 | 0.55 / 0.49 / 0.47 |
 - 49152 vs 32768: greedy speed the same (within 0.5 t/s), greedy acceptance about halfway back to base (-2% vs -4% relative); probabilistic +2.6 / +8.5 / +4.8% vs +1.9 / +5.2 / +3.7%. Greedy is the clean signal (a trimmed draft can only lose accepted tokens there); the probabilistic acceptance above base (write 0.45 -> 0.49) cannot come from the trim and is sampling noise at temp 1.0, so read the probabilistic gains as roughly +3-5%.
+- 2026-12-06 sync: upstream #29143 merged 2026-12-05 (04b24aa53), so our copy of it was dropped in this sync. The local embedded trim stays.
 
 ### 3. Serialize MTP multi-ubatch decode (upstream #26827) - done
 
@@ -254,3 +317,19 @@ GGML_CUDA_DISABLE_GDN_AB_FUSION=0 build-gdn-ab/bin/llama-perplexity -m '<model.g
 - Target smoke testing after the fix: the user reports working prompts and noticeably snappier behavior. Implementation is complete; controlled GPU correctness, acceptance, memory and throughput comparisons remain follow-up work, not measured speedup claims. Full replay is still expected when the reusable prefix ends before the earliest retained checkpoint, as observed when switching conversations with one slot.
 - Target checks: run `build/bin/test-backend-sampler --test test_tensor_mtp_d2t --device gpu` on both GPUs together, then exercise the production d2t server with MTP+ngram and two slots. Compare `decode,parallel,cache` with `--server-extra="--no-spec-draft-backend-sampling"` versus `--server-extra="--spec-draft-backend-sampling"`. Keep the same model, ngram table, seeds and other settings; check acceptance and completed greedy answers as well as t/s.
 - Cache reproduction follow-up: send a long raw completion, then a second prompt whose first divergence is before the first user/end checkpoint (including a changed text suffix or normalized earlier assistant message). Confirm a periodic checkpoint restores and cached-token count stays positive; compare deterministic answers to an uncached replay. Check RAM growth and checkpoint evictions under `--cache-ram`, including slot save/restore. These controlled cache checks remain pending.
+
+### Upstream sync 2026-12-06 (ggml-org 845648f8a, fork PR #35) - done
+
+- Pulls in the qwen4exp MTP fixes from upstream: #33702 (eh_proj as one matmul over all hc streams and tokens) and #33778 (MTP hnorm over the full hc*n_embd width, as in the reference MTP; no GGUF re-conversion). Also #33786 (control vectors in qwen4exp) and #33463 (CUDA batched concat slices).
+- Target: Qwen4-35B-A3B UD-Q4_K_M with the d2t-trimmed copy, 2x sm_120, `-sm layer --fit`, `bench_qwen4.py --probabilistic`. A/B of master (caf0f3609) vs the sync, same model and settings. Model file: `<model.gguf>`.
+  | decode tg (t/s) | master | sync | delta | accept master | accept sync |
+  | --- | --- | --- | --- | --- | --- |
+  | probabilistic edit / write / prose | 98.30 / 91.56 / 86.05 | 112.27 / 107.99 / 97.09 | +14.2 / +17.9 / +12.8% | 0.46 / 0.36 / 0.33 | 0.50 / 0.42 / 0.37 |
+  | greedy edit / write / prose | 99.33 / 94.60 / 89.38 | 114.19 / 102.43 / 91.48 | +15.0 / +8.3 / +2.3% | 0.46 / 0.37 / 0.31 | 0.51 / 0.39 / 0.32 |
+- Micro (no speculation): tg128 d0 +1.6..+6.0%; tg128 d32768 +14.5% (ub512, 70.80 -> 81.10 t/s), +20.0% (ub1024, 61.94 -> 74.34), +18.0% (ub2048, 59.88 -> 70.66); pp4096 -0.2..+2.7% (flat).
+- Batched tg: npl4 249.20 -> 282.32 t/s (+13.3%), npl1 +5.4%, npl2 +3.4%.
+- Parallel: np3 aggregate 123.40 -> 138.19 t/s (+12.0%), np1 +3.3%.
+- Cache: cold TTFT 9.75 -> 7.94 s (-18.5%); re-processed prompt tokens (`prompt_n`) unchanged.
+- Checks: `test-backend-ops` on CUDA0 all OK. Server smoke test: drafts accepted 239/478 and 232/556, 113-121 t/s.
+- The +14-20% tg at 32k depth without speculation is not explained by the MTP fixes. Likely another upstream change in the range; unattributed.
+- Upstream #33707 (qwen4exp SIGMOID -> SCALE -> DSV4_HC_POST CUDA fusion) merged right after this sync; it arrives with the next one.
