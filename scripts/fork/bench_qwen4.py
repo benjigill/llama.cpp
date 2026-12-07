@@ -295,10 +295,11 @@ def chat_stream(messages, max_tokens, seed):
 def system_prompt(n_chars):
     # deterministic, code-heavy stand-in for a long shared system prompt
     src = ""
-    for f in ["src/llama-context.cpp", "src/llama-model.cpp", "tools/server/server-context.cpp"]:
-        src += (REPO / f).read_text(errors="ignore")
-        if len(src) >= n_chars:
-            break
+    while len(src) < n_chars:  # repeats the files for very long prompts
+        for f in ["src/llama-context.cpp", "src/llama-model.cpp", "tools/server/server-context.cpp"]:
+            src += (REPO / f).read_text(errors="ignore")
+            if len(src) >= n_chars:
+                break
     return "You are a senior C++ engineer. Reference code follows.\n\n```cpp\n" + src[:n_chars] + "\n```"
 
 
@@ -334,10 +335,15 @@ def summarize(rows):
 
 def test_decode(a, out, name, extra):
     res = {}
+    # --decode-ctx: every request shares a system prompt of about that many tokens (the prompt cache keeps it)
+    sys_msgs = [{"role": "system", "content": system_prompt(int(a.decode_ctx * 3.5))}] if a.decode_ctx else []
     with Server(a, out, name, extra):
-        chat([{"role": "user", "content": "hi"}], 16, 1)  # warmup
+        warm = chat(sys_msgs + [{"role": "user", "content": "hi"}], 16, 1)  # warmup, fills the prompt cache
+        if a.decode_ctx:
+            log(f"  [{name}] shared system prompt: {warm['prompt_n'] + warm['cache_n']} tokens")
+            res["context_tokens"] = warm["prompt_n"] + warm["cache_n"]
         for task, prompt in DECODE_TASKS:
-            rows = [chat([{"role": "user", "content": prompt()}], a.max_tokens, 1000 + i, a.greedy_check, a.greedy_reasoning_budget) for i in range(a.reps)]
+            rows = [chat(sys_msgs + [{"role": "user", "content": prompt()}], a.max_tokens, 1000 + i, a.greedy_check, a.greedy_reasoning_budget) for i in range(a.reps)]
             res[task] = summarize(rows)
             if a.greedy_check:
                 res[task]["hashes"] = [r["output_hash"] for r in rows]
@@ -451,7 +457,7 @@ def cmd_run(a):
     out.mkdir(parents=True, exist_ok=True)
     meta = {"label": a.label, "bin": a.bin, "model": a.model, "suites": suites, "production": a.production,
             "greedy_check": a.greedy_check, "greedy_reasoning_budget": a.greedy_reasoning_budget,
-            "max_tokens": a.max_tokens, "kv_types": a.kv_types or "q5_1,q4_0",
+            "max_tokens": a.max_tokens, "decode_ctx": a.decode_ctx, "kv_types": a.kv_types or "q5_1,q4_0",
             "ngram_table": a.ngram_table, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     try:
         meta["version"] = subprocess.run([str(Path(a.bin) / "llama-server"), "--version"], capture_output=True, text=True).stderr.strip()
@@ -542,7 +548,11 @@ def cmd_compare(a):
             base = da.get(mode)
             if base is None or mode not in db:
                 continue
+            if "context_tokens" in base or "context_tokens" in db[mode]:
+                print(f"  {mode} context tokens: {base.get('context_tokens', 0)} vs {db[mode].get('context_tokens', 0)}")
             for task, r in db[mode].items():
+                if not isinstance(r, dict):
+                    continue
                 row(f"{mode} {task} tg t/s", base[task]["gen_tps"], r["gen_tps"])
                 row(f"{mode} {task} accept", base[task]["accept"], r["accept"])
                 if mode == "greedy-check":
@@ -611,6 +621,7 @@ def main():
     r.add_argument("--server-extra", default="", help="extra llama-server args, space separated")
     r.add_argument("--production", action="store_true", help="use production context, one-slot, draft, and spec settings for server suites")
     r.add_argument("--ngram-table", help="copy this table for each server start; the original is never modified")
+    r.add_argument("--decode-ctx", type=int, default=0, help="decode suite: shared system prompt of about this many tokens (0 = none)")
     r.add_argument("--table-tmp", default=None, help="directory for the per-server copy of --ngram-table (default: next to the table)")
     r.add_argument("--greedy-check", action="store_true", help="with --suite decode, use temp 0 and compare response digests without saving text")
     r.add_argument("--greedy-reasoning-budget", type=int, help="with --greedy-check, limit reasoning per request to reach visible answers")
