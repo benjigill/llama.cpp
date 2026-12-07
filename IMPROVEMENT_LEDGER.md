@@ -153,7 +153,9 @@ Status: `todo`, `in progress`, `done` (link the commit), `deferred` (say what is
 - Carry cost medium: conflicts in `gated_delta_net.cu/.cuh` with #26001, local snapshots/replay, #22587 and #29187; the prologue branch must sit after our chunked and replay-scratch dispatch. `fusion.cu`, `ssm-conv.cu` and test-backend-ops merge clean. With #29187 enabled (default off) the prologue will not match.
 - Checks: test-backend-ops SSM_CONV_STATE, GDN_PROLOGUE, GATED_DELTA_NET, GATED_DELTA_NET_CACHE_FUSION, SSM_CONV on CUDA0 and CUDA1; KLD vs master under -sm layer (our replay and chunked-after-replay paths are not in upstream's matrix); suites micro,decode,parallel plus --greedy-check.
 
-### 22. MTP draft context without pipeline parallelism (upstream #33767) - todo
+### 22. MTP draft context without pipeline parallelism (upstream #33767) - dropped (no effect in our config)
+
+- Result (2026-12-06): pipeline parallelism needs `!model.has_tensor_overrides()`, and `--fit` places experts on the CPU by writing tensor buffer overrides (`llama-model.cpp:1576` counts those too). At our context sizes fit spills, so PP is already off for both contexts and the patch changes nothing. The A/B at -c 150000 (decode at 97k, parallel, cache) was within noise for that reason (np1 +3.3%, np2 +2.7%, decode -0.5..+0.2%). Production also builds with `GGML_SCHED_MAX_COPIES=2`, which halves any PP saving. Branch `feat/mtp-draft-no-pp` deleted. Revisit only if a config runs fully on GPU with PP on.
 
 - 2-line gate in `llama-context.cpp` (adds ctx_type != MTP to the PP condition at :562-568). Our target and the MTP ctx both pass the PP gate today (2 GPUs, -sm layer, offload all, no tensor overrides) unless --fit adds overrides. Upstream (2x RTX 5060 Ti, -sm layer): MTP compute buffer 467 -> 295 MiB (-170 MiB) on the MTP device; their pp +38% at 24K is from noisy baselines, do not assume.
 - Pairs with #33816 (watch): its fit change counts the MTP hidden-state device buffer (+61/-14, `common/fit.cpp`). Carry it together with #33767 if our fit margin is under ~300 MiB. Revisit #33816 at first-prompt OOM or when it merges.
@@ -338,3 +340,13 @@ GGML_CUDA_DISABLE_GDN_AB_FUSION=0 build-gdn-ab/bin/llama-perplexity -m '<model.g
 - Checks: `test-backend-ops` on CUDA0 all OK. Server smoke test: drafts accepted 239/478 and 232/556, 113-121 t/s.
 - The +14-20% tg at 32k depth without speculation is not explained by the MTP fixes. Likely another upstream change in the range; unattributed.
 - Upstream #33707 (qwen4exp SIGMOID -> SCALE -> DSV4_HC_POST CUDA fusion) merged right after this sync; it arrives with the next one.
+
+### Fitting context with --fit on 2x sm_120 (2026-12-06) - notes
+
+- `-ot per_layer_token_embd=CPU` is not needed: the PLE table is an input-layer tensor (`llama-arch.cpp`, LLM_TENSOR_LAYER_INPUT), always placed on the CPU and read by GET_ROWS, which CUDA never offloads; this also holds for an external `--ple` file. Any user `-ot` makes `--fit` abort ("tensor_buft_overrides already set by user"), which left everything on the GPUs.
+- `--fit` only picks the context when `-c` is unset, and then it shrinks the context (to ~15k here) to keep all weights on the GPUs. With an explicit `-c`, fit keeps it and moves MoE experts to the CPU instead.
+- Context is expensive: `--production` decode at -c 32768 vs 150000 (bench `ctx32k` vs `ctx150k`) edit / write / prose 131.5 / 126.7 / 124.5 -> 80.1 / 79.8 / 72.2 t/s (-37..-42%), np1 per request 129.3 -> 79.4. Prompt processing collapses (3.9k -> ~0.9-1.8k t/s) once the spill reaches enough expert layers: each ubatch re-uploads the CPU-resident experts over PCIe.
+- `--no-mmproj-offload` is the cheapest VRAM: with --fit the server adds the mmproj worst-case memory (F16 weights plus a 2116-token image compute buffer) to the fit margin of its GPU. Moving it to the CPU took the usable context from ~60k to 110k at ~4k pp and >100 t/s decode (`-ub 512 -b 4096 -fitt 768`); 128k+ still hits the cliff.
+- Production as of 2026-12-06: `-c 110000 --fit on --fit-target 768 -ub 512 -b 4096 -np 1 --no-mmproj-offload`, q5_1/q4_0 KV, `LLAMA_KV_ROWS_DISABLE=1`, no `-ot`, no `--kv-unified` (same as unified at -np 1).
+- Next VRAM levers if more context is needed: the f16 copies FA makes of the quantized cache for prefill/verify (upstream drafts #30202, #31802), the QSA indexer cache, `--fit-target 512`.
+
