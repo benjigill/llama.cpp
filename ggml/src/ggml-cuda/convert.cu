@@ -748,8 +748,12 @@ to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type) {
     if (type == GGML_TYPE_Q8_0 && fp16_available(ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
         return dequantize_block_q8_0_f16_rows_cuda;
     }
+    // local: sparse FA decode for our q5_1 K / q4_0 V cache
     if (type == GGML_TYPE_Q4_0) {
-        return dequantize_block_rows_f16_cuda<QK4_0, QR4_0, dequantize_q4_0, GGML_TYPE_Q4_0>; // local: q8_0 K / q4_0 V
+        return dequantize_block_rows_f16_cuda<QK4_0, QR4_0, dequantize_q4_0, GGML_TYPE_Q4_0>;
+    }
+    if (type == GGML_TYPE_Q5_1) {
+        return dequantize_block_rows_f16_cuda<QK5_1, QR5_1, dequantize_q5_1, GGML_TYPE_Q5_1>;
     }
     return nullptr;
 }
