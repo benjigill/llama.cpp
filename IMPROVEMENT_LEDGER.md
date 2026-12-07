@@ -129,16 +129,21 @@ Status: `todo`, `in progress`, `done` (link the commit), `deferred` (say what is
 
 - Referenced from AGENTS.md (Fork Policy): on this box -sm layer beats -sm tensor for qwen4exp because the Gen4 x4 link makes per-layer cross-GPU reductions expensive. The A/B numbers were not recorded here; add them on the next rerun.
 
-### 20. QSA sparse FA decode for quantized KV (upstream #33682, issue #33776) - todo
+### 20. QSA sparse FA decode for quantized KV (upstream #33682, issue #33776) - done (branch `feat/qsa-sparse-fa`)
 
-- Open upstream PR #33682: CUDA sparse FA decode for a q8_0 K/V cache (+32/-27, 2 files, merge clean, no fork overlap). In master the sparse decode gate is f16-only (`fattn.cu:795`, `!ggml_is_quantized(K) && !ggml_is_quantized(V)`), so our q5_1/q4_0 QSA layers decode dense through FA vec (and MTP verify with 3-4 tokens goes dense MMA). The PR enables sparse for q8_0 via a row dequant (`ggml_get_to_fp16_rows_cuda` returns nullptr for q5_1/q4_0, so it changes nothing for our current KV).
-- Upstream (RTX 5090 Laptop sm_120, Qwen4-35B-A3B IQ4_XS, one GPU, q8_0 KV): tg128 d16k 124.8 -> 142.4, d64k 92.3 -> 135.6, d128k 67.9 -> 121.9; RTX PRO 6000 108 -> 137 at 128k.
-- Issue #33776: with q4_0 KV, FA vec is 84% of decode cost growth with context (62.9 us/1K ctx/token).
-- Expected for us (estimate): +8-10% decode at 32k, +40-60% at 128k; MTP verify (4 tokens) only goes sparse past ~16k context (gate `K->ne[1] >= max(4096, 2*n_gather)`). Needs A/B.
-- Option A: KV q8_0/q8_0 + #33682 (no code): ~+0.6 GiB KV at c=150000 (assumes 2 KV heads x 256; double for 4) plus ~0.3 GB f16 scratch per GPU; check --fit placement. Better KV quality, no KLD needed.
-- Option B: add q5_1 and q4_0 row dequant kernels in `convert.cu` (~60-100 lines, q4_0 blocks are only 2-byte aligned), keeps VRAM; needs KLD (-ub 1 and -ub 4) and FLASH_ATTN_EXT cases with q5_1/q4_0.
-- Decision (2026-12-06): production KV moves to q8_0 K / q4_0 V. The PR's gate needs a row converter for both K and V, so this needs a local q4_0 row converter on top of #33682 (half of option B, no q5_1). `q8_0-q4_0` is not a default `GGML_CUDA_FA_QUANTS` pair: add it to every build, or FA decode converts the whole cache to f16.
-- A/B: `test-backend-ops -o FLASH_ATTN_EXT` on CUDA0/CUDA1; llama-bench tg128 at d0/16k/32k/64k/128k for master q5_1/q4_0 (current) vs branch q8_0/q4_0 vs branch q8_0/q8_0 (ceiling); server decode suite with MTP to see whether verify goes sparse; KV buffer size and --fit placement at -c 150000; KLD of q8_0/q4_0 vs q5_1/q4_0 (K precision changes).
+- Upstream #33682 (head f61908cefa2d) enables sparse FA decode for the QSA layers when both K and V have a row converter; it adds q8_0 only. Local follow-ups add q4_0 and q5_1 row converters (generic per-element dequantize over the listed rows; q4_0 blocks are 18 B so the int-load q8_0 kernel does not apply) and sparse-hint FLASH_ATTN_EXT cases for q8_0/q8_0, q8_0/q4_0 and q5_1/q4_0.
+- Production KV stays q5_1 K / q4_0 V. A q8_0 K was tried first: KLD vs an f16 cache (512 ctx, 32 chunks) was the same, 0.0274 +- 0.0011 for q8_0/q4_0 vs 0.0270 +- 0.0009 for q5_1/q4_0, and the dense verify path was 8-10% slower in the server suites (more K bytes to convert), so the q5_1 converter replaced that plan.
+- Production needs `LLAMA_KV_ROWS_DISABLE=1`: with `--kv-unified` the server uses upstream's kv_rows FA path (#29510), and the sparse gate requires no kv_rows (`dst->src[5] == nullptr`). On master alone, kv_rows off at -np 1 was a gain: decode +1.8..3.0%, np1 +5.6% aggregate / +6.2% per request, np2 +4.9..6.7% (one run each, all metrics the same direction).
+- Sparse gate: context >= max(4096, 2 x min(Q, 8) x n_kv_max), so single-token decode goes sparse from ~16k, MTP verify (4 tokens) later, ngram verify (up to 65 tokens) only at very long context; the short-prompt decode/parallel suites never reach it (hence `--decode-ctx`).
+- Target A/B (2x sm_120, -sm layer --fit, UD-Q4_K_M d2t copy, q5_1/q4_0):
+  | llama-bench tg128 | d0 | d16384 | d32768 | d65536 | d131072 |
+  | --- | --- | --- | --- | --- | --- |
+  | master | 118.68 | 105.17 | 93.80 | 77.16 | 57.70 |
+  | branch | 120.62 | 117.14 | 117.20 | 109.98 | 98.06 |
+  | delta | +1.6% | +11.4% | +24.9% | +42.5% | +69.9% |
+- Server decode at 97k context (`--production --decode-ctx 100000`, kv_rows off both sides): greedy edit / write / prose 72.75 / 60.67 / 50.02 -> 88.40 / 82.17 / 71.64 t/s (+21.5 / +35.4 / +43.2%); probabilistic 55.12 / 53.97 / 52.28 -> 71.79 / 67.89 / 61.67 (+30.2 / +25.8 / +18.0%); MTP acceptance unchanged within noise.
+- Correctness: test-backend-ops FLASH_ATTN_EXT all OK on CUDA0 and CUDA1, including the new quantized sparse cases. Greedy outputs at 97k differ from dense in all 9 responses (reasoning in all, content in prose): summation order changes and long greedy runs diverge; acceptance held. A long-context KLD (dense vs sparse, -c 32768 -ub 1) was not run; the user accepted the change without it. Run it if long-context quality looks off.
+- Builds need `q5_1-q4_0` in `GGML_CUDA_FA_QUANTS` (as before). The kv_rows path also uses the new row converters, but production turns kv_rows off.
 
 ### 21. Fused GDN conv state and prologue chains (upstream #33868) - todo
 

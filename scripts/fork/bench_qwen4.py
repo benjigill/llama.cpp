@@ -52,6 +52,7 @@ ENV_DEFAULTS = {
     "GGML_CUDA_P2P": "1",
     "CUDA_VISIBLE_DEVICES": "0,1",
     "LLAMA_MTP_GPU_SAMPLING": "1",
+    "LLAMA_KV_ROWS_DISABLE": "1",  # production: kv_rows blocks QSA sparse FA decode and costs time at -np 1
 }
 
 PORT = 11555
