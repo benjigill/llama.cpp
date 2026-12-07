@@ -52,6 +52,7 @@ ENV_DEFAULTS = {
     "GGML_CUDA_P2P": "1",
     "CUDA_VISIBLE_DEVICES": "0,1",
     "LLAMA_MTP_GPU_SAMPLING": "1",
+    "LLAMA_KV_ROWS_DISABLE": "1",  # production: kv_rows blocks QSA sparse FA decode and costs time at -np 1
 }
 
 PORT = 11555
@@ -78,6 +79,7 @@ def run_micro(a, out):
            "-sm", "layer", "-mg", "0", "-fa", "1", "-fitt", "1024",
            "-ctk", "q5_1", "-ctv", "q4_0", "-b", "2048", "-ub", "512,1024,2048",
            "-p", "4096", "-n", "128", "-d", "0,32768", "-r", str(a.reps), "-o", "json"]
+    cmd = kv_types(a, cmd)
     log(" ".join(cmd))
     res = subprocess.run(cmd, env=env(), capture_output=True, text=True)
     if res.returncode != 0:
@@ -97,6 +99,7 @@ def run_batched(a, out):
            "-sm", "layer", "-mg", "0", "-fa", "on",
            "-ctk", "q5_1", "-ctv", "q4_0", "-c", "32768", "-b", "2048", "-ub", "512", "--kv-unified",
            "-npp", "2048", "-ntg", "256", "-npl", "1,2,4", "--output-format", "jsonl"]
+    cmd = kv_types(a, cmd)
     log(" ".join(cmd))
     res = subprocess.run(cmd, env=env(), capture_output=True, text=True)
     if res.returncode != 0:
@@ -119,6 +122,24 @@ def run_batched(a, out):
 # server-level
 
 
+KV_FLAGS_K = {"-ctk", "--cache-type-k", "-ctkd", "--cache-type-k-draft"}
+KV_FLAGS_V = {"-ctv", "--cache-type-v", "-ctvd", "--cache-type-v-draft"}
+
+
+def kv_types(a, cmd):
+    # --kv-types K,V replaces the K/V cache types of target and draft in every command
+    if not a.kv_types:
+        return cmd
+    k, v = a.kv_types.split(",")
+    out = list(cmd)
+    for i in range(len(out) - 1):
+        if out[i] in KV_FLAGS_K:
+            out[i + 1] = k
+        elif out[i] in KV_FLAGS_V:
+            out[i + 1] = v
+    return out
+
+
 def merge_args(base, extra):
     # a flag in extra replaces the same flag (and its value) in base, so the command line shows what runs
     # note: aliases (e.g. -c vs --ctx-size) are not matched
@@ -139,9 +160,11 @@ class Server:
         self.cmd = [str(Path(a.bin) / "llama-server"), "--model", a.model, "--host", "127.0.0.1", "--port", str(PORT)]
         if a.mmproj:
             self.cmd += ["--mmproj", a.mmproj]
-        self.cmd += merge_args(SERVER_ARGS, (PRODUCTION_ARGS if a.production else []) + extra)
+        self.cmd += kv_types(a, merge_args(SERVER_ARGS, (PRODUCTION_ARGS if a.production else []) + extra))
         self.production = a.production
         self.ngram_table = a.ngram_table
+        # the table can be several GiB: copy it on the table's own disk unless --table-tmp says otherwise
+        self.table_tmp = a.table_tmp or (str(Path(a.ngram_table).resolve().parent) if a.ngram_table else None)
         self.out = out
         self.table_dir = None
         self.logf = open(out / f"server-{name}.log", "w")
@@ -149,7 +172,7 @@ class Server:
     def __enter__(self):
         try:
             if self.ngram_table:
-                self.table_dir = tempfile.TemporaryDirectory(prefix="ngram-", dir=self.out)
+                self.table_dir = tempfile.TemporaryDirectory(prefix="ngram-bench-", dir=self.table_tmp)
                 table_copy = Path(self.table_dir.name) / "table.bin"
                 shutil.copyfile(self.ngram_table, table_copy)
                 self.cmd += ["--spec-ngram-mod-file", str(table_copy)]
@@ -273,10 +296,11 @@ def chat_stream(messages, max_tokens, seed):
 def system_prompt(n_chars):
     # deterministic, code-heavy stand-in for a long shared system prompt
     src = ""
-    for f in ["src/llama-context.cpp", "src/llama-model.cpp", "tools/server/server-context.cpp"]:
-        src += (REPO / f).read_text(errors="ignore")
-        if len(src) >= n_chars:
-            break
+    while len(src) < n_chars:  # repeats the files for very long prompts
+        for f in ["src/llama-context.cpp", "src/llama-model.cpp", "tools/server/server-context.cpp"]:
+            src += (REPO / f).read_text(errors="ignore")
+            if len(src) >= n_chars:
+                break
     return "You are a senior C++ engineer. Reference code follows.\n\n```cpp\n" + src[:n_chars] + "\n```"
 
 
@@ -312,10 +336,15 @@ def summarize(rows):
 
 def test_decode(a, out, name, extra):
     res = {}
+    # --decode-ctx: every request shares a system prompt of about that many tokens (the prompt cache keeps it)
+    sys_msgs = [{"role": "system", "content": system_prompt(int(a.decode_ctx * 3.5))}] if a.decode_ctx else []
     with Server(a, out, name, extra):
-        chat([{"role": "user", "content": "hi"}], 16, 1)  # warmup
+        warm = chat(sys_msgs + [{"role": "user", "content": "hi"}], 16, 1)  # warmup, fills the prompt cache
+        if a.decode_ctx:
+            log(f"  [{name}] shared system prompt: {warm['prompt_n'] + warm['cache_n']} tokens")
+            res["context_tokens"] = warm["prompt_n"] + warm["cache_n"]
         for task, prompt in DECODE_TASKS:
-            rows = [chat([{"role": "user", "content": prompt()}], a.max_tokens, 1000 + i, a.greedy_check, a.greedy_reasoning_budget) for i in range(a.reps)]
+            rows = [chat(sys_msgs + [{"role": "user", "content": prompt()}], a.max_tokens, 1000 + i, a.greedy_check, a.greedy_reasoning_budget) for i in range(a.reps)]
             res[task] = summarize(rows)
             if a.greedy_check:
                 res[task]["hashes"] = [r["output_hash"] for r in rows]
@@ -414,6 +443,8 @@ def cmd_run(a):
     valid = {"micro", "batched", "cache", "decode", "parallel", "long-context"}
     if set(suites) - valid:
         raise ValueError(f"unknown suites: {', '.join(sorted(set(suites) - valid))}")
+    if a.kv_types and (len(a.kv_types.split(",")) != 2 or not all(a.kv_types.split(","))):
+        raise ValueError("--kv-types takes K,V, e.g. q8_0,q4_0")
     if a.reps < 1:
         raise ValueError("--reps must be positive")
     if a.greedy_check and suites != ["decode"]:
@@ -427,7 +458,7 @@ def cmd_run(a):
     out.mkdir(parents=True, exist_ok=True)
     meta = {"label": a.label, "bin": a.bin, "model": a.model, "suites": suites, "production": a.production,
             "greedy_check": a.greedy_check, "greedy_reasoning_budget": a.greedy_reasoning_budget,
-            "max_tokens": a.max_tokens,
+            "max_tokens": a.max_tokens, "decode_ctx": a.decode_ctx, "kv_types": a.kv_types or "q5_1,q4_0",
             "ngram_table": a.ngram_table, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     try:
         meta["version"] = subprocess.run([str(Path(a.bin) / "llama-server"), "--version"], capture_output=True, text=True).stderr.strip()
@@ -518,7 +549,11 @@ def cmd_compare(a):
             base = da.get(mode)
             if base is None or mode not in db:
                 continue
+            if "context_tokens" in base or "context_tokens" in db[mode]:
+                print(f"  {mode} context tokens: {base.get('context_tokens', 0)} vs {db[mode].get('context_tokens', 0)}")
             for task, r in db[mode].items():
+                if not isinstance(r, dict):
+                    continue
                 row(f"{mode} {task} tg t/s", base[task]["gen_tps"], r["gen_tps"])
                 row(f"{mode} {task} accept", base[task]["accept"], r["accept"])
                 if mode == "greedy-check":
@@ -583,9 +618,12 @@ def main():
     r.add_argument("--max-tokens", type=int, default=768)
     r.add_argument("--sys-chars", type=int, default=90000, help="size of the shared system prompt (~3.5 chars/token)")
     r.add_argument("--probabilistic", action="store_true", help="also run decode with --spec-draft-sampling probabilistic")
+    r.add_argument("--kv-types", default=None, help="K,V cache types for every suite, target and draft (default q5_1,q4_0)")
     r.add_argument("--server-extra", default="", help="extra llama-server args, space separated")
     r.add_argument("--production", action="store_true", help="use production context, one-slot, draft, and spec settings for server suites")
     r.add_argument("--ngram-table", help="copy this table for each server start; the original is never modified")
+    r.add_argument("--decode-ctx", type=int, default=0, help="decode suite: shared system prompt of about this many tokens (0 = none)")
+    r.add_argument("--table-tmp", default=None, help="directory for the per-server copy of --ngram-table (default: next to the table)")
     r.add_argument("--greedy-check", action="store_true", help="with --suite decode, use temp 0 and compare response digests without saving text")
     r.add_argument("--greedy-reasoning-budget", type=int, help="with --greedy-check, limit reasoning per request to reach visible answers")
     c = sub.add_parser("compare")

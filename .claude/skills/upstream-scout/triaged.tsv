@@ -310,7 +310,7 @@ number	kind	verdict	head	date	note
 33586	pr	watch	6f913f1bb076	2026-12-06	verify drafts on backend with backend sampling; touches our mirrored d2t sampling
 33612	pr	skip	58e9c18a6967	2026-12-06	Windows-only host expert pinning
 33673	issue	watch	-	2026-12-06	RISK: illegal access with draft-mtp depth>=2 on qwen4exp (we use 3); no fix PR
-33682	pr	test	f61908cefa2d	2026-12-06	QSA sparse FA decode, q8_0 KV only; try KV q8_0/q8_0 first, then port row dequant to q5_1/q4_0
+33682	pr	carried	f61908cefa2d	2026-12-06	CUDA sparse FA decode for QSA (+ local q4_0/q5_1 row converters)
 33687	issue	skip	-	2026-12-06	CUDA 13.1 mmq invalid argument on sm_86/89; sm_120 fine
 33695	pr	skip	8e86d543c8aa	2026-12-06	DFlash2 for qwen4, we use MTP
 33738	pr	skip	9c1cc726810a	2026-12-06	busy-slot draft pause; -np 1
