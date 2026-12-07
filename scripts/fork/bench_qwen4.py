@@ -162,6 +162,8 @@ class Server:
         self.cmd += kv_types(a, merge_args(SERVER_ARGS, (PRODUCTION_ARGS if a.production else []) + extra))
         self.production = a.production
         self.ngram_table = a.ngram_table
+        # the table can be several GiB: copy it on the table's own disk unless --table-tmp says otherwise
+        self.table_tmp = a.table_tmp or (str(Path(a.ngram_table).resolve().parent) if a.ngram_table else None)
         self.out = out
         self.table_dir = None
         self.logf = open(out / f"server-{name}.log", "w")
@@ -169,7 +171,7 @@ class Server:
     def __enter__(self):
         try:
             if self.ngram_table:
-                self.table_dir = tempfile.TemporaryDirectory(prefix="ngram-", dir=self.out)
+                self.table_dir = tempfile.TemporaryDirectory(prefix="ngram-bench-", dir=self.table_tmp)
                 table_copy = Path(self.table_dir.name) / "table.bin"
                 shutil.copyfile(self.ngram_table, table_copy)
                 self.cmd += ["--spec-ngram-mod-file", str(table_copy)]
@@ -609,6 +611,7 @@ def main():
     r.add_argument("--server-extra", default="", help="extra llama-server args, space separated")
     r.add_argument("--production", action="store_true", help="use production context, one-slot, draft, and spec settings for server suites")
     r.add_argument("--ngram-table", help="copy this table for each server start; the original is never modified")
+    r.add_argument("--table-tmp", default=None, help="directory for the per-server copy of --ngram-table (default: next to the table)")
     r.add_argument("--greedy-check", action="store_true", help="with --suite decode, use temp 0 and compare response digests without saving text")
     r.add_argument("--greedy-reasoning-budget", type=int, help="with --greedy-check, limit reasoning per request to reach visible answers")
     c = sub.add_parser("compare")
